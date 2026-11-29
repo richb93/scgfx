@@ -8,10 +8,13 @@ Introduced with the original SC-55 in 1991, Roland defined 'display data' via sy
 
 This was then expanded in 1994 with the SC-88 to allow 10 different images to be stored and recalled at random via the 'display pages' feature.
 
+The SC-8850 then introduced high resolution 160x64 graphics, using an different (incompatible) format - the SC-8850 can still display the original graphics format too, however.
+
 Whilst creating this tool, I also discovered a hidden image transfer mode on the SC-88, which allows for 'delta' frame updates to be sent to the device - only pixels that are changed are transmitted instead of transmitting full frames.
 
 ## Features
 
+* Generates both 16x16 'standard' Sound Canvas graphics data and the later 160x64 'high resolution' graphics data, as used on the SC-8850
 * Encoding and decoding of graphics data to/from MIDI/PBM/TXT
 * Ability to generate MIDI files with graphics data only
 * Ability to merge graphics data with existing MIDI file
