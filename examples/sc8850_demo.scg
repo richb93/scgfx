@@ -1,0 +1,15 @@
+# Run from the examples directory:
+#   ../scgfx compile sc8850_demo.scg
+# 160x64 PBM frames: one round trip of an 8x4 block at 13 fps.
+# Standalone project ticks use 96 PPQN (192 ticks per second).
+target sc8850
+device 17
+output "sc8850_demo.mid"
+fps 13
+animation motion "sc8850_frames/frame*.pbm"
+
+# Upload the complete first image before starting the animation.
+at 0 image "sc8850_frames/frame0000.pbm"
+# 120 ticks = 0.625 seconds, enough for the initial full-screen transfer.
+# The repeated first frame is automatically omitted as unchanged.
+at 120 play motion

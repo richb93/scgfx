@@ -98,6 +98,17 @@ int write_interleaved_format0(FILE *out, const uint8_t *midi_data, size_t midi_s
 }
 
 int encode_command(int argc, char **argv) {
+    /* Select the new encoder before opening/truncating the output file. */
+    for (int i = 2; i < argc && argv[i][0] == '-'; i++) {
+        if (!strcmp(argv[i], "-target")) {
+            if (i + 1 >= argc) { fprintf(stderr, "Missing -target value\n"); return 1; }
+            if (!strcmp(argv[i + 1], "sc8850")) return sc8850_encode(argc, argv);
+            fprintf(stderr, "Unknown target: %s (use sc8850, or omit -target for legacy 16x16)\n", argv[i + 1]);
+            return 1;
+        }
+        if (!strcmp(argv[i], "-fps") || !strcmp(argv[i], "-m") || !strcmp(argv[i], "-o") ||
+            !strcmp(argv[i], "-device")) i++;
+    }
     int fps = DEFAULT_FPS, interleave = 0, delta_mode = 0, verbose = 0;
     const char *input_mid = NULL, *output_mid = NULL;
     int arg = 2;

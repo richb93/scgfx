@@ -7,6 +7,11 @@ SCGFX_OBJ = $(SCGFX_SRC:.c=.o)
 
 all: scgfx genscroll
 
+$(SCGFX_OBJ): include/scgfx_internal.h include/sc8850.h
+
+test: scgfx
+	python3 tests/test_sc8850.py
+
 scgfx: $(SCGFX_OBJ)
 	$(CC) $(CFLAGS) $(SCGFX_OBJ) -o $@
 
@@ -19,4 +24,4 @@ clean:
 distclean: clean
 	rm -f *.log
 
-.PHONY: all clean distclean
+.PHONY: all clean distclean test

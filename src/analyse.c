@@ -5,7 +5,10 @@ void describe_dt1_address(uint8_t a0, uint8_t a1, uint8_t a2,
                                  uint32_t payload_len,
                                  char *desc,
                                  size_t desc_len) {
-    if (a0 == 0x10 && a1 == 0x00 && a2 == 0x00) {
+    if (a0 == 0x20 && a1 < 16 && a2 == 0) {
+        snprintf(desc, desc_len, "SC-8850 band %02X, rows %u-%u%s", a1,
+                 a1 * 4, a1 * 4 + 3, a1 == 15 ? " (display refresh)" : " (buffered)");
+    } else if (a0 == 0x10 && a1 == 0x00 && a2 == 0x00) {
         char text[33];
         size_t n = payload_len;
 
@@ -111,7 +114,7 @@ int dump_display_dt1_from_track(const uint8_t *track, size_t track_len,
 
             if (status == 0xF0 && len >= 9 &&
                 track[p + 0] == 0x41 &&
-                track[p + 1] == 0x10 &&
+                track[p + 1] <= 0x1f &&
                 track[p + 2] == 0x45 &&
                 track[p + 3] == 0x12) {
                 uint8_t a0 = track[p + 4];
@@ -247,6 +250,22 @@ int analyse_command(int argc, char **argv) {
     }
 
     qsort(writes.items, writes.count, sizeof(GfxWrite), compare_gfxwrites);
+
+    if (sc8850_has_writes(&writes)) {
+        sc8850_analyse(&writes);
+        if (checksum_errors || range_errors)
+            printf("  Invalid messages: checksums=%d ranges=%d\n", checksum_errors, range_errors);
+        if (dump) {
+            if (log_path) {
+                g_dump_log = fopen(log_path, "w");
+                if (!g_dump_log) { perror(log_path); gfxwrite_free(&writes); free(data); return 1; }
+            }
+            int valid = dump_display_dt1_from_midi(data, size);
+            if (g_dump_log) { fclose(g_dump_log); g_dump_log = NULL; }
+            if (!valid) { gfxwrite_free(&writes); free(data); return 1; }
+        }
+        gfxwrite_free(&writes); free(data); return 0;
+    }
 
     uint32_t *ticks = NULL;
     size_t tick_count = 0;

@@ -106,12 +106,13 @@ typedef struct {
     uint32_t order;
     uint8_t offset;
     uint8_t len;
-    uint8_t data[64];
+    uint8_t data[108];
     int full;
 
     /*
         kind 0 = framebuffer/page RAM write
         kind 1 = display page select
+        kind 2 = SC-8850 band write (offset = band 0-15, 108 bytes)
 
         page:
           0  = immediate/Page 1 address space
@@ -223,5 +224,7 @@ int load_format0_music_events(const char *input_mid, EventList *events, uint16_t
 int page_number_to_addr(int page, uint8_t *a0, uint8_t *a1, uint8_t *a2);
 int build_command(int argc, char **argv);
 int scgfx_main(int argc, char **argv);
+
+#include "sc8850.h"
 
 #endif

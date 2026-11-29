@@ -25,7 +25,7 @@ static int gfxwrite_add_kind(GfxWriteList *list,
     list->items[list->count].full = full;
     list->items[list->count].kind = kind;
     list->items[list->count].page = page;
-    memset(list->items[list->count].data, 0, 64);
+    memset(list->items[list->count].data, 0, sizeof(list->items[list->count].data));
 
     if (data && len)
         memcpy(list->items[list->count].data, data, len);
@@ -92,13 +92,14 @@ int try_add_graphics_sysex(const uint8_t *syx, uint32_t syx_len,
         return 1;
 
     if (syx[0] != 0x41 ||
-        syx[1] != 0x10 ||
+        syx[1] > 0x1f ||
         syx[2] != 0x45 ||
         syx[3] != 0x12)
         return 1;
 
-    if (syx[4] != 0x10)
+    if (syx[4] != 0x10 && syx[4] != 0x20)
         return 1;
+    if (syx[4] == 0x10 && syx[1] != 0x10) return 1;
 
     uint8_t a0 = syx[4];
     uint8_t a1 = syx[5];
@@ -121,6 +122,17 @@ int try_add_graphics_sysex(const uint8_t *syx, uint32_t syx_len,
     if (checksum != expected) {
         (*checksum_errors)++;
         return 1;
+    }
+
+    if (a0 == 0x20) {
+        if (a1 > 15 || a2 != 0 || dt1_len != 108) {
+            (*range_errors)++; return 1;
+        }
+        for (int i = 0; i < dt1_len; i++) {
+            if (dt1_data[i] > 63) { (*range_errors)++; return 1; }
+        }
+        return gfxwrite_add_kind(writes, tick, order, 2, syx[1], a1,
+                                 dt1_data, 108, 0);
     }
 
     if (a1 == 0x20 && a2 == 0x00 && dt1_len == 1) {
@@ -542,8 +554,7 @@ int decode_command(int argc, char **argv) {
     ScgfxMetadata metadata;
     find_scgfx_metadata_in_midi(data, size, &metadata);
 
-    if (metadata.found && grid == 0 && metadata.grid > 0)
-        grid = metadata.grid;
+    /* Legacy metadata is applied only after identifying the display format. */
 
     char *outdir = make_output_dir(input_mid);
     if (!outdir) {
@@ -581,6 +592,24 @@ int decode_command(int argc, char **argv) {
     }
 
     qsort(writes.items, writes.count, sizeof(GfxWrite), compare_gfxwrites);
+
+    if (sc8850_has_writes(&writes)) {
+        int device = -1, mixed = 0;
+        for (size_t i = 0; i < writes.count; i++) {
+            if (writes.items[i].kind != 2) continue;
+            if (device >= 0 && device != writes.items[i].page) mixed = 1;
+            device = writes.items[i].page;
+        }
+        int result;
+        if (mixed) { fprintf(stderr, "Multiple SC-8850 device IDs: split the MIDI by device before decoding\n"); result = 1; }
+        else if (extract_pages) { fprintf(stderr, "--extract-pages is for legacy SC-88 page graphics\n"); result = 1; }
+        else result = sc8850_decode(&writes, outdir, output_ascii, grid);
+        if (checksum_errors || range_errors)
+            fprintf(stderr, "Skipped invalid SC-8850/display messages: checksums=%d ranges=%d\n", checksum_errors, range_errors);
+        gfxwrite_free(&writes); free(outdir); free(data);
+        return result;
+    }
+    if (metadata.found && grid == 0 && metadata.grid > 0) grid = metadata.grid;
 
     uint8_t current_fb[64];
     uint8_t page_fb[11][64];

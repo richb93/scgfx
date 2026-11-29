@@ -13,3 +13,6 @@ genscroll
 decode_output/
 test_output/
 frames/
+
+# Python demo/test caches
+__pycache__/

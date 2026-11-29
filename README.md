@@ -25,6 +25,130 @@ Whilst creating this tool, I also discovered a hidden image transfer mode on the
 ## Usage
 Build it. Run it - the instructions are self explanatory. Samples are included.
 
+## SC-8850 full-screen graphics
+
+The explicit `-target sc8850` mode encodes **160x64** monochrome images. Omitting
+the target retains the existing 16x16 SC-55/SC-88 behaviour. This is the
+full-screen `20 ss 00` protocol, not the documented 16x16 `10 01 00` format.
+It was derived from the JavaScript midi-movie-player implementation and verified
+in 88emu, including partial updates and motion up to 13 fps. Physical hardware
+throughput has not yet been verified.
+
+```sh
+make
+make test
+
+# One image, or a sequence in shell filename order:
+./scgfx encode -target sc8850 -o logo.mid logo.pbm
+./scgfx encode -target sc8850 -fps 13 -o animation.mid frames/frame*.pbm
+
+# Optional human-facing device number (17 by default, wire byte 0x10):
+./scgfx encode -target sc8850 -device 17 -o logo.mid logo.pbm
+
+# Force complete frames instead of automatic changed-band updates:
+./scgfx encode -target sc8850 -full -fps 1 -o full.mid frames/frame*.pbm
+
+# Add a graphics track to a Format 0/1 song, or interleave into Format 0:
+./scgfx encode -target sc8850 -m song.mid -o combined.mid frames/frame*.pbm
+./scgfx encode -target sc8850 -interleave -m song.mid -o combined.mid frames/frame*.pbm
+
+# Auto-detect full-screen graphics; export only visible, committed frames:
+./scgfx decode animation.mid
+./scgfx decode -format ascii animation.mid
+./scgfx analyse -dump animation.mid
+
+```
+
+Inputs are PBM P1/P4 at exactly 160x64, or text containing 64 rows of 160
+characters (`#` on, `.` off). PBM `1` means a set display pixel. Images are not
+implicitly scaled or cropped. `genscroll` remains a legacy 16x16 image generator;
+full-screen image preparation is independent of this encoder.
+
+### Encoding and refresh
+
+Each of the 16 bands contains four complete rows. Six consecutive horizontal
+pixels occupy bits 5..0 of each byte, leftmost first. Every row uses 27 bytes;
+the last byte has four pixels in bits 5..2 and **zero padding in bits 1..0**.
+The packet is:
+
+```text
+F0 41 dev 45 12 20 ss 00 [108 data bytes] checksum F7
+```
+
+`ss` is 00..0F. The checksum is the negative sum of the three address bytes and
+the pixel data, modulo 128. Each packet costs 118 wire bytes; a full frame costs
+1,888 bytes. The data byte `dev` is the selected device number minus one.
+
+Writes are buffered: **band 0F triggers the visible refresh**. The encoder sends
+all bands for the first frame, then only changed bands, always finishing with
+the current bottom-band pixels. A changed bottom band is sent just once.
+Identical frames send no SysEx. `-delta` explicitly selects this default policy;
+`-full` disables it. This is separate from the legacy SC-88 byte-range delta mode.
+
+### Timing and motion
+
+Arbitrary movement is supported by comparing complete images. Old object
+positions are erased through the same band comparison. There is no assumption
+that objects move horizontally or remain in a single band, but all affected
+bands must be transmitted at their full width.
+
+At MIDI DIN speed a packet needs 37.76 ms. The scheduler allows 39 ms between
+packets within a frame and at least 37.76 ms before the next frame begins. This
+supports the emulator-tested 13 fps one-band animation. More changed bands
+reduce the achievable rate; a full frame takes about 0.623 seconds with this
+spacing. FPS is a requested rate, **not a promise to exceed MIDI bandwidth**.
+
+The CLI uploads the initial image before starting the animation FPS timeline.
+If later frames cannot fit, it delays graphics and reports how many frames were
+delayed. Every source frame is retained; this is an offline file encoder, not a
+live frame-dropping player. Unchanged trailing frames retain their requested
+end time through a harmless MIDI marker. The final transfer is allowed to finish
+before end-of-track.
+
+When adding music, scheduling follows its tempo map and places whole graphics
+packets in free wire-time intervals. Existing music event ticks are unchanged;
+normal merge copies the original tracks intact. Busy music can delay graphics
+substantially. Existing Roland display SysEx in the music is rejected to avoid
+conflicting display state. SMPTE timing and Format 2 are not supported here.
+
+### Projects and decoding
+
+The existing image and named-image-animation project commands also support the
+new target:
+
+```text
+target sc8850
+device 17
+output "full_screen.mid"
+fps 13
+animation motion "frames/frame*.pbm"
+
+at 0 image "logo.pbm"
+at 192 play motion repeat 2
+```
+
+For projects without music, timeline ticks retain their existing 96-PPQN meaning
+(192 ticks per second at 120 BPM); the output uses 24,000 PPQN for finer packet
+timing. With input music, its division and tempo map are used. An `at` time
+requests the start of transfer, not an instantaneous full-screen refresh.
+Overlapping image commands are processed in timestamp order. `delta on` is the
+SC-8850 default; `delta off` forces all bands. Legacy page, text and display-time
+commands are rejected in a full-screen project because their interaction with
+the full-screen framebuffer has not been tested.
+
+Decode auto-detects `20 ss 00` and outputs one image per valid 0F commit, preserving
+the pending buffer between commits. Incomplete trailing transfers are not shown.
+With `-grid N`, it samples the **visible** image starting at the first commit,
+holding that image until the next commit. Unchanged source frames and exact
+original animation timing cannot be recovered from commit-only output; unlike
+the legacy encoder, the new encoder does not claim a fixed frame grid in metadata.
+In a mixed legacy/full-screen file, decoding selects full-screen writes. Split
+files containing multiple SC-8850 device IDs before decoding.
+
+Tests exercise pixel orientation and edges, zero padding, checksums, buffered
+refreshes, duplicate frames, dirty bands, device selection, 13 fps timing,
+bandwidth throttling, tempo changes, music preservation and project compilation.
+
 ## The big dirty secret
 
 I didn't write any code. Other than this readme, scgfx is the result of me discussing and testing out various things with ChatGPT. This was created merely by providing ChatGPT with a copy of the 'Star Games' demo MIDI file that Roland provided with the SC-55 - this was converted to CSV with the excellent csvmidi tool and then uploaded to ChatGPT. After running some tests to determine how each pixel is addressed, a basic proof of concept was created.
@@ -39,24 +163,27 @@ I have written zero lines of code. The extent of my input has been tweaking the 
 
 ### SC-88 pages
 Once you send multiple pages to the SC-88, future updates to page 1 (i.e. the normal display data used on the SC-55, and where animation frames are sent to) will not display. To clear page data to allow page 1 to display when updated, just put the unit into standby, then power it back on.
+Despite being a newer model, this feature was not carried forward to the SC-8850.
 
 ### 'Delta' frame updates
 Delta frame updates reduces the amount of MIDI data required by transmitting only the portions of the display that have changed since the previous frame. Rather than simply sending every changed byte individually, scgfx analyses each frame and chooses the most efficient representation. If a single contiguous delta update is smaller than sending the entire 64-byte framebuffer, it emits a partial DT1 update; otherwise it automatically falls back to a full framebuffer write. Frames that are identical to the previous frame are omitted entirely. This approach minimises MIDI bandwidth while avoiding cases where multiple small SysEx messages would actually be larger than a single full-frame update.
 
 Because unchanged frames are omitted, the original animation timing can no longer be determined from the MIDI data alone. To solve this, scgfx embeds a small metadata block containing the original animation parameters, allowing the exact sequence of frames to be reconstructed during decoding. The metadata is stored as a standard MIDI text event, making it completely inert and ignored by MIDI playback devices.
 
-This functionality is not documented by Roland anywhere and was discovered during testing - it has been tested on the SC-88VL, but does not work on the SC-55 or SC55mkII.
+This functionality is not documented by Roland anywhere and was discovered during testing - it has been tested on the SC-88VL, but does not work on the SC-55 or SC55mkII. It appears to have not been carried forward to the SC-8850 either, as it silently fails on this device. Note however that the high resolution graphics mode on the SC-8850 *does* support delta screen updates.
 
 ## Device compatibility matrix
 
-| Device | Supports display data? | Supports page data? | Supports 'delta' frames? |
-|--------|:-----------------------:|:-------------------:|:---------------------------------:|
-| Roland SC-33 | N | N | N |
-| Roland SC-55 | Y | N | N |
-| Roland SC-55 mkII | Y | N | N |
-| Roland SC-88VL | Y | Y | Y |
-| YAMAHA MU15 | Y* | N | N |
-| YAMAHA MU80 | Y | N | N |
-| YAMAHA MU100R | Y* | N | N |
+| Device | Supports display data? | Supports page data? | Supports 'delta' frames? | Supports high resolution |
+|--------|:-----------------------:|:-------------------:|:---------------------------------:|:--------------------------:|
+| Roland SC-33 | N | N | N | N |
+| Roland SC-55 | Y | N | N | N |
+| Roland SC-55 mkII | Y | N | N | N |
+| Roland SC-88VL | Y | Y | Y | N |
+| Roland SC-8850 | Y | N | N | Y |
+| Roland SC-880 | ? | ? | ? | ? |
+| YAMAHA MU15 | Y* | N | N | N |
+| YAMAHA MU80 | Y | N | N | N |
+| YAMAHA MU100R | Y* | N | N | N  |
 
 \* Device must be in **TG300B mode**.

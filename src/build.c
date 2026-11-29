@@ -1,5 +1,6 @@
 #include "scgfx_internal.h"
 #include <glob.h>
+#include <limits.h>
 
 
 
@@ -204,6 +205,12 @@ int page_number_to_addr(int page, uint8_t *a0, uint8_t *a1, uint8_t *a2) {
     return 1;
 }
 
+static void free_build_events(EventList *events, Sc8850Frames *frames) {
+    free(frames->items);
+    frames->items = NULL;
+    eventlist_free(events);
+}
+
 int build_command(int argc, char **argv) {
     int verbose = 0;
     const char *project_file = NULL;
@@ -227,6 +234,8 @@ int build_command(int argc, char **argv) {
             "Project settings:\n"
             "  output \"out.mid\"                 Set output MIDI filename\n"
             "  input \"song.mid\"                 Optional Format 0 input MIDI\n"
+            "  target sc8850                   Optional 160x64 full-screen mode\n"
+            "  device 17                       SC-8850 device number, 1..32\n"
             "  fps N                           Set project animation FPS\n"
             "  delta on|off                    Enable/disable SC-88 delta writes\n"
             "  songlength TICKS                Optional end tick for looped animations\n\n"
@@ -277,6 +286,8 @@ int build_command(int argc, char **argv) {
     char output_mid[1024] = "";
     int fps = DEFAULT_FPS;
     int delta_mode = 0;
+    int target8850 = 0, delta_explicit = 0, device_id = 16;
+    Sc8850Frames frames8850 = {0};
     uint32_t song_length = 0;
     uint16_t division = TPQN;
 
@@ -339,6 +350,19 @@ int build_command(int argc, char **argv) {
                 free(cmds);
                 return 1;
             }
+        } else if (strncmp(p, "target", 6) == 0 && isspace((unsigned char)p[6])) {
+            if (strcmp(trim_left(p + 6), "sc8850")) {
+                fprintf(stderr, "%s:%d: supported explicit target is sc8850\n", project_file, line_no);
+                fclose(f); free(cmds); free(pages); free(anims); return 1;
+            }
+            target8850 = 1;
+        } else if (strncmp(p, "device", 6) == 0 && isspace((unsigned char)p[6])) {
+            char tail;
+            if (sscanf(p + 6, "%d %c", &device_id, &tail) != 1 || device_id < 1 || device_id > 32) {
+                fprintf(stderr, "%s:%d: device must be 1..32\n", project_file, line_no);
+                fclose(f); free(cmds); free(pages); free(anims); return 1;
+            }
+            device_id--;
         } else if (strncmp(p, "fps", 3) == 0 && isspace((unsigned char)p[3])) {
             fps = atoi(trim_left(p + 3));
             if (fps <= 0) {
@@ -348,6 +372,7 @@ int build_command(int argc, char **argv) {
                 return 1;
             }
         } else if (strncmp(p, "delta", 5) == 0 && isspace((unsigned char)p[5])) {
+            delta_explicit = 1;
             if (!parse_on_off(trim_left(p + 5), &delta_mode)) {
                 fprintf(stderr, "%s:%d: delta must be on or off\n", project_file, line_no);
                 fclose(f);
@@ -763,12 +788,26 @@ int build_command(int argc, char **argv) {
         return 1;
     }
 
+    if (target8850) {
+        if (!delta_explicit) delta_mode = 1;
+        int invalid = page_count != 0;
+        for (size_t i = 0; i < cmd_count; i++)
+            if (strcmp(cmds[i].command, "image") && strcmp(cmds[i].command, "animate_images")) invalid = 1;
+        if (invalid) {
+            fprintf(stderr, "SC-8850 full-screen projects support image/animate images/play image animations; legacy text/page/time commands cannot be mixed in\n");
+            free(cmds); free(pages); free(anims); return 1;
+        }
+    } else if (device_id != 16) {
+        fprintf(stderr, "device setting requires target sc8850\n");
+        free(cmds); free(pages); free(anims); return 1;
+    }
+
     EventList events;
     memset(&events, 0, sizeof(events));
 
     if (input_mid[0]) {
         if (!load_format0_music_events(input_mid, &events, &division)) {
-            eventlist_free(&events);
+            free_build_events(&events, &frames8850);
             free(cmds);
             free(pages);
             free(anims);
@@ -783,6 +822,23 @@ int build_command(int argc, char **argv) {
         }
     } else {
         division = TPQN;
+        if (target8850) {
+            /* Keep project ticks at the historical 96 PPQN, but use a finer
+             * output grid so 13 fps does not round down to ~12 fps. */
+            for (size_t i = 0; i < cmd_count; i++) {
+                if (cmds[i].tick > 0x0fffffffU / 250) {
+                    fprintf(stderr, "SC-8850 project tick is too large\n");
+                    free(cmds); free(pages); free(anims); return 1;
+                }
+                cmds[i].tick *= 250;
+            }
+            if (song_length > 0x0fffffffU / 250) {
+                fprintf(stderr, "SC-8850 songlength is too large\n");
+                free(cmds); free(pages); free(anims); return 1;
+            }
+            song_length *= 250;
+            division = 24000;
+        }
     }
 
     uint32_t order = 2000000000u;
@@ -811,7 +867,7 @@ int build_command(int argc, char **argv) {
                  project_file, output_mid, input_mid[0] ? input_mid : "(none)",
                  fps, delta_mode ? "on" : "off");
 
-    if (delta_mode)
+    if (delta_mode && !target8850)
         fprintf(stderr, "Warning: project delta mode is intended for SC-88 or later. It is not SC-55 compatible.\n");
 
     /*
@@ -841,7 +897,7 @@ int build_command(int argc, char **argv) {
         if (pages[i].page < 1 || pages[i].page > 10) {
             fprintf(stderr, "%s:%d: page definition must use page 1-10\n",
                     project_file, pages[i].line_no);
-            eventlist_free(&events);
+            free_build_events(&events, &frames8850);
             free(cmds);
             free(pages);
             free(anims);
@@ -857,7 +913,7 @@ int build_command(int argc, char **argv) {
                 fprintf(stderr, "%s:%d: page wildcard matched no files: %s\n",
                         project_file, pages[i].line_no, pages[i].filename);
                 globfree(&page_matches);
-                eventlist_free(&events);
+                free_build_events(&events, &frames8850);
                 free(cmds);
                 free(pages);
                 free(anims);
@@ -880,7 +936,7 @@ int build_command(int argc, char **argv) {
                         (11 - pages[i].page) == 1 ? "" : "s",
                         pages[i].page);
                 globfree(&page_matches);
-                eventlist_free(&events);
+                free_build_events(&events, &frames8850);
                 free(cmds);
                 free(pages);
                 free(anims);
@@ -904,7 +960,7 @@ int build_command(int argc, char **argv) {
                         project_file, pages[i].line_no);
                 if (globbed)
                     globfree(&page_matches);
-                eventlist_free(&events);
+                free_build_events(&events, &frames8850);
                 free(cmds);
                 free(pages);
                 free(anims);
@@ -921,7 +977,7 @@ int build_command(int argc, char **argv) {
             if (!load_frame(filenames[mi], pixels)) {
                 if (globbed)
                     globfree(&page_matches);
-                eventlist_free(&events);
+                free_build_events(&events, &frames8850);
                 free(cmds);
                 free(pages);
                 free(anims);
@@ -936,7 +992,7 @@ int build_command(int argc, char **argv) {
                 free(ev);
                 if (globbed)
                     globfree(&page_matches);
-                eventlist_free(&events);
+                free_build_events(&events, &frames8850);
                 free(cmds);
                 free(pages);
                 free(anims);
@@ -1003,7 +1059,7 @@ int build_command(int argc, char **argv) {
                                           &evlen);
             if (!ev || !eventlist_add_take(&events, c->tick, ev, evlen, order++)) {
                 free(ev);
-                eventlist_free(&events);
+                free_build_events(&events, &frames8850);
                 free(cmds);
                 return 1;
             }
@@ -1011,7 +1067,7 @@ int build_command(int argc, char **argv) {
         } else if (strcmp(c->command, "page") == 0) {
             if (c->number < 0 || c->number > 10) {
                 fprintf(stderr, "%s: page at tick %u must be 0-10\n", project_file, c->tick);
-                eventlist_free(&events);
+                free_build_events(&events, &frames8850);
                 free(cmds);
                 return 1;
             }
@@ -1019,7 +1075,7 @@ int build_command(int argc, char **argv) {
             ev = make_dt1_event_data_addr(0x10, 0x20, 0x00, &v, 1, &evlen);
             if (!ev || !eventlist_add_take(&events, c->tick, ev, evlen, order++)) {
                 free(ev);
-                eventlist_free(&events);
+                free_build_events(&events, &frames8850);
                 free(cmds);
                 return 1;
             }
@@ -1031,7 +1087,7 @@ int build_command(int argc, char **argv) {
                 fprintf(stderr,
                         "%s: time at tick %u must be 0-15, or seconds/ms such as 2.88s or 1500ms\n",
                         project_file, c->tick);
-                eventlist_free(&events);
+                free_build_events(&events, &frames8850);
                 free(cmds);
                 return 1;
             }
@@ -1040,7 +1096,7 @@ int build_command(int argc, char **argv) {
             ev = make_dt1_event_data_addr(0x10, 0x20, 0x01, &v, 1, &evlen);
             if (!ev || !eventlist_add_take(&events, c->tick, ev, evlen, order++)) {
                 free(ev);
-                eventlist_free(&events);
+                free_build_events(&events, &frames8850);
                 free(cmds);
                 return 1;
             }
@@ -1062,7 +1118,7 @@ int build_command(int argc, char **argv) {
                     fprintf(stderr,
                             "%s: animate pages loop at tick %u needs input MIDI length or songlength setting\n",
                             project_file, c->tick);
-                    eventlist_free(&events);
+                    free_build_events(&events, &frames8850);
                     free(cmds);
                     free(pages);
                     free(anims);
@@ -1080,7 +1136,7 @@ int build_command(int argc, char **argv) {
                 end_page < 1 || end_page > 10) {
                 fprintf(stderr, "%s: animate pages at tick %u must use pages 1-10\n",
                         project_file, c->tick);
-                eventlist_free(&events);
+                free_build_events(&events, &frames8850);
                 free(cmds);
                 return 1;
             }
@@ -1096,7 +1152,7 @@ int build_command(int argc, char **argv) {
 
                     if (!ev || !eventlist_add_take(&events, tick, ev, evlen, order++)) {
                         free(ev);
-                        eventlist_free(&events);
+                        free_build_events(&events, &frames8850);
                         free(cmds);
                         return 1;
                     }
@@ -1119,7 +1175,7 @@ int build_command(int argc, char **argv) {
                 fprintf(stderr, "%s: animate images at tick %u matched no files: %s\n",
                         project_file, c->tick, c->arg);
                 globfree(&matches);
-                eventlist_free(&events);
+                free_build_events(&events, &frames8850);
                 free(cmds);
                 return 1;
             }
@@ -1132,7 +1188,7 @@ int build_command(int argc, char **argv) {
                             "%s: animate images loop at tick %u needs input MIDI length or songlength setting\n",
                             project_file, c->tick);
                     globfree(&matches);
-                    eventlist_free(&events);
+                    free_build_events(&events, &frames8850);
                     free(cmds);
                     free(pages);
                     free(anims);
@@ -1146,15 +1202,33 @@ int build_command(int argc, char **argv) {
                     c->times = 1;
             }
 
+            if (target8850 && c->loop) c->times = INT_MAX;
+
             for (int rep = 0; rep < c->times; rep++) {
                 for (size_t idx = 0; idx < matches.gl_pathc; idx++) {
                     uint8_t pixels[16][16], fb[64];
                     uint32_t tick = c->tick +
                         (uint32_t)((rep * matches.gl_pathc) + idx) * ticks_per_anim_frame;
 
+                    if (target8850) {
+                        if (!sc8850_animation_tick(&events, division, c->tick,
+                                                  (uint64_t)rep * matches.gl_pathc + idx,
+                                                  c->anim_fps, &tick)) {
+                            globfree(&matches); free_build_events(&events, &frames8850);
+                            free(cmds); free(pages); free(anims); return 1;
+                        }
+                        if (c->loop && tick >= song_length) goto animation_images_done;
+                        if (!sc8850_queue_image(&frames8850, matches.gl_pathv[idx], tick, order++)) {
+                            globfree(&matches); free_build_events(&events, &frames8850);
+                            free(cmds); free(pages); free(anims); return 1;
+                        }
+                        inserted++;
+                        continue;
+                    }
+
                     if (!load_frame(matches.gl_pathv[idx], pixels)) {
                         globfree(&matches);
-                        eventlist_free(&events);
+                        free_build_events(&events, &frames8850);
                         free(cmds);
                         return 1;
                     }
@@ -1172,7 +1246,7 @@ int build_command(int argc, char **argv) {
                         if (!ev || !eventlist_add_take(&events, tick, ev, evlen, order++)) {
                             free(ev);
                             globfree(&matches);
-                            eventlist_free(&events);
+                            free_build_events(&events, &frames8850);
                             free(cmds);
                             return 1;
                         }
@@ -1188,7 +1262,7 @@ int build_command(int argc, char **argv) {
 
                         if (runs < 0) {
                             globfree(&matches);
-                            eventlist_free(&events);
+                            free_build_events(&events, &frames8850);
                             free(cmds);
                             return 1;
                         }
@@ -1200,11 +1274,20 @@ int build_command(int argc, char **argv) {
                 }
             }
 
+animation_images_done:
             globfree(&matches);
         } else if (strcmp(c->command, "image") == 0) {
+            if (target8850) {
+                if (!sc8850_queue_image(&frames8850, c->arg, c->tick, order++)) {
+                    free_build_events(&events, &frames8850);
+                    free(cmds); free(pages); free(anims); return 1;
+                }
+                inserted++;
+                continue;
+            }
             uint8_t pixels[16][16], fb[64];
             if (!load_frame(c->arg, pixels)) {
-                eventlist_free(&events);
+                free_build_events(&events, &frames8850);
                 free(cmds);
                 return 1;
             }
@@ -1219,7 +1302,7 @@ int build_command(int argc, char **argv) {
                 ev = make_sc55_event_data(fb, &evlen);
                 if (!ev || !eventlist_add_take(&events, c->tick, ev, evlen, order++)) {
                     free(ev);
-                    eventlist_free(&events);
+                    free_build_events(&events, &frames8850);
                     free(cmds);
                     return 1;
                 }
@@ -1231,7 +1314,7 @@ int build_command(int argc, char **argv) {
             } else {
                 int runs = add_delta_events(&events, c->tick, prev_fb, fb, &order, delta_mode ? &stats : NULL);
                 if (runs < 0) {
-                    eventlist_free(&events);
+                    free_build_events(&events, &frames8850);
                     free(cmds);
                     return 1;
                 }
@@ -1243,20 +1326,26 @@ int build_command(int argc, char **argv) {
         }
     }
 
+    if (target8850) {
+        int scheduled = sc8850_schedule(&frames8850, &events, division, device_id, !delta_mode);
+        free(frames8850.items); frames8850.items = NULL;
+        if (!scheduled) { free_build_events(&events, &frames8850); free(cmds); free(pages); free(anims); return 1; }
+    }
+
     if (!write_format0_from_events(output_mid, &events, division)) {
-        eventlist_free(&events);
+        free_build_events(&events, &frames8850);
         free(cmds);
         return 1;
     }
 
-    eventlist_free(&events);
+    free_build_events(&events, &frames8850);
     free(cmds);
     free(pages);
     free(anims);
 
     printf("Generated %s\n", output_mid);
     printf("Inserted %d project event(s)\n", inserted);
-    if (delta_mode)
+    if (delta_mode && !target8850)
         print_delta_stats(&stats);
 
     trace_printf("\nInserted project events: %d\n", inserted);
