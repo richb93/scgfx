@@ -265,7 +265,7 @@ class DisplayTests(unittest.TestCase):
                            'at 960 image "b.pbm"\nat 0 play bounce fps 4 repeat 2\n')
         self.runsc('compile',project)
         _,msgs=packets(self.dir/'compiled.mid')
-        self.assertEqual(snapshots(msgs),[bytes(a),bytes(10240),bytes(a),bytes(10240)])
+        self.assertEqual(snapshots(msgs),[bytes(a),bytes(10240),bytes(a),bytes(10240),bytes(10240)])
         project.write_text('target sc8850\noutput "loop.mid"\nsonglength 192\n'
                            'at 0 animate images "[ab].pbm" fps 4 loop\n')
         self.runsc('compile',project)
@@ -334,6 +334,69 @@ class DisplayTests(unittest.TestCase):
         commits=[t/(2*div) for t,m in msgs if m[6]==15][1:]
         self.assertAlmostEqual(commits[-1]-commits[0],24/13,delta=1/div)
 
+
+
+class HoldTests(unittest.TestCase):
+    def compile_project(self, extra='', target=True, tail=3840, timeline=None):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        d = Path(self.tmp.name)
+        w, h = (160,64) if target else (16,16)
+        (d/'frame.pbm').write_text(f'P1\n{w} {h}\n' + ('1 '*w+'\n')*h)
+        (d/'test.scg').write_text(('target sc8850\n' if target else '') +
+            'output "test.mid"\n' + f'songlength {tail}\n' + extra + '\n' +
+            (timeline or 'at 0 image "frame.pbm"\n'))
+        result = subprocess.run([str(BIN),'compile','test.scg'],cwd=d,capture_output=True,text=True)
+        self.assertEqual(result.returncode,0,result.stderr)
+        _,div,tracks=parse(d/'test.mid')
+        return div,tracks[0]
+
+    def test_8850_default_hold_and_off(self):
+        div,events=self.compile_project()
+        syx=[(t,e) for t,e in events if e[0]==240]
+        self.assertEqual(len(syx),20) # initial 16 + four keepalives
+        for (t,e),(prev,old) in zip(syx[16:],syx[15:]):
+            self.assertEqual(e,syx[15][1])
+            self.assertAlmostEqual((t-prev)/(2*div),4,delta=1/div)
+        self.assertEqual(events[-1][0],20*2*div)
+        _,off=self.compile_project('hold off')
+        self.assertEqual(sum(e[0]==240 for _,e in off),16)
+
+    def test_legacy_hold_and_replacement(self):
+        div,events=self.compile_project(target=False)
+        syx=[(t,e) for t,e in events if e[0]==240]
+        self.assertEqual(len(syx),14)
+        self.assertTrue(all(e==syx[0][1] for _,e in syx))
+        self.assertEqual(syx[1][0],288)
+        _,events=self.compile_project(target=False,timeline='at 0 image "frame.pbm"\nat 600 text "DONE"\n')
+        self.assertFalse(any(t>600 and e[0]==240 for t,e in events))
+
+    def test_delta_refresh_and_page_stop(self):
+        div,events=self.compile_project('delta on',target=False,
+            timeline='at 0 image "frame.pbm"\nat 96 image "frame.pbm"\n')
+        syx=[(t,e) for t,e in events if e[0]==240]
+        self.assertTrue(all(len(e)==74 for _,e in syx))
+        self.assertEqual(syx[1][0],288) # omitted identical frame must not reset timer
+        _,events=self.compile_project(target=False,
+            timeline='at 0 page 1\nat 600 page 0\n')
+        syx=[(t,e) for t,e in events if e[0]==240]
+        self.assertEqual([t for t,e in syx],[0,288,576,600])
+        self.assertEqual(syx[-1][1][8],0)
+
+    def test_input_tempo_and_silent_tail(self):
+        # A 10-second song: first 2 s at 120 BPM, then 60 BPM.
+        self.tmp = tempfile.TemporaryDirectory();self.addCleanup(self.tmp.cleanup)
+        d=Path(self.tmp.name)
+        (d/'song.mid').write_bytes(midi([(0,b'\xff\x51\x03\x07\xa1\x20'),
+            (1920,b'\xff\x51\x03\x0f\x42\x40')],division=480,end=5760))
+        (d/'frame.pbm').write_text('P1\n16 16\n'+('1 '*16+'\n')*16)
+        (d/'test.scg').write_text('input "song.mid"\noutput "test.mid"\nat 0 image "frame.pbm"\n')
+        p=subprocess.run([str(BIN),'compile','test.scg'],cwd=d,capture_output=True,text=True)
+        self.assertEqual(p.returncode,0,p.stderr)
+        _,_,tracks=parse(d/'test.mid');ev=tracks[0]
+        times=[t/960 if t<=1920 else 2+(t-1920)/480 for t,e in ev if e[0]==240]
+        self.assertEqual(times,[0,1.5,3,4.5,6,7.5,9])
+        self.assertEqual(ev[-1][0],5760)
 
 if __name__ == '__main__':
     unittest.main(verbosity=2)

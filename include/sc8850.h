@@ -30,4 +30,6 @@ int sc8850_decode(const GfxWriteList *writes, const char *dir, int ascii,
 int sc8850_has_writes(const GfxWriteList *writes);
 void sc8850_analyse(const GfxWriteList *writes);
 
+int display_hold_events(EventList *events, uint16_t division);
+
 #endif

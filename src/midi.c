@@ -225,6 +225,11 @@ int load_format0_music_events(const char *input_mid,
         return 0;
     }
 
+    /* Retain a silent tail after the last musical event. */
+    const uint8_t marker[] = {0xff, 0x06, 0};
+    if (!eventlist_add_copy(events, last_music_tick, marker, sizeof(marker), 0)) {
+        free(midi_data); return 0;
+    }
     *division_out = division;
     free(midi_data);
     return 1;

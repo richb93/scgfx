@@ -470,3 +470,76 @@ void sc8850_analyse(const GfxWriteList *writes) {
            "  Uncommitted trailing band writes: %zu\n",
            bands, bands * (size_t)SC8850_WIRE_BYTES, commits, first, last, pending);
 }
+
+/* Compile-mode keepalives. Scan the scheduled stream, reconstructing legacy
+ * delta images; never commit an SC-8850 staging buffer between band writes.
+ * Insert only into wire-time gaps, without moving music or display commands. */
+int display_hold_events(EventList *events, uint16_t division) {
+    Clock clock;
+    qsort(events->events, events->count, sizeof(MidiEvent), compare_events);
+    if (!clock_init(&clock, events, division)) return 0;
+    size_t original_count = events->count;
+    uint8_t refresh[128], fb[64] = {0}, known[64] = {0};
+    uint32_t refresh_len = 0;
+    long double deadline = 0, busy_end = 0, interval = 1500000;
+    int pending = 0, active = 0, ok = 0;
+    for (size_t i = 0; i < original_count; i++) {
+        /* Appending may relocate the event array. Its owned data stays valid. */
+        MidiEvent e = events->events[i];
+        long double now = tick_us(&clock, e.tick);
+        while (active && !pending && refresh_len) {
+            long double start = deadline > busy_end ? deadline : busy_end;
+            uint32_t tick;
+            if (start >= now) break;
+            if (!us_tick(&clock, start, &tick)) goto done;
+            MidiEvent packet = {0}; packet.data = refresh; packet.len = refresh_len;
+            long double end = tick_us(&clock, tick) + wire_bytes(&packet) * 320.0L;
+            if (end >= now) break;
+            if (!eventlist_add_copy(events, tick, refresh, refresh_len, 3000000000u)) goto done;
+            busy_end = end;
+            deadline = tick_us(&clock, tick) + interval;
+        }
+        uint32_t wire = wire_bytes(&e);
+        if (wire) {
+            if (busy_end < now) busy_end = now;
+            busy_end += wire * 320.0L;
+        }
+        if (e.len < 2 || e.data[0] != 0xf0) continue;
+        size_t pos = 1; uint32_t len;
+        if (!read_varlen_from_buf(e.data, e.len, &pos, &len) ||
+            len < 9 || len > e.len - pos) continue;
+        const uint8_t *p = e.data + pos;
+        if (p[0] != 0x41 || p[2] != 0x45 || p[3] != 0x12) continue;
+        uint32_t n = len - 9;
+        if (p[4] == 0x20 && p[5] < 16 && p[6] == 0 && n == 108) {
+            pending = p[5] != 15;
+            if (pending) continue;
+            memcpy(refresh, e.data, e.len); refresh_len = e.len;
+            interval = 4000000; active = 1;
+        } else if (p[4] == 0x10 && p[5] == 1 && p[6] + n <= 64) {
+            memcpy(fb + p[6], p + 7, n); memset(known + p[6], 1, n);
+            active = 1;
+            for (int j = 0; j < 64; j++) if (!known[j]) active = 0;
+            if (!active) continue;
+            uint8_t *full = make_sc55_event_data(fb, &refresh_len);
+            if (!full) goto done;
+            memcpy(refresh, full, refresh_len); free(full);
+            refresh[3] = p[1]; /* Preserve the device ID. */
+            pending = 0; interval = 1500000;
+        } else if (p[4] == 0x10 && p[5] == 0x20 && p[6] == 0 && n == 1) {
+            /* Page zero returns to the regular display. Other pages are held
+             * by repeating their selection, not by replacing page memory. */
+            active = p[7] != 0; pending = 0; interval = 1500000;
+            memcpy(refresh, e.data, e.len); refresh_len = e.len;
+            memset(known, 0, sizeof(known));
+        } else if (p[4] == 0x10 && p[5] == 0 && p[6] == 0) {
+            active = 0; pending = 0; /* Do not resurrect graphics over text. */
+            memset(known, 0, sizeof(known));
+        } else continue;
+        deadline = now + interval;
+    }
+    ok = 1;
+done:
+    free(clock.items);
+    return ok;
+}

@@ -238,7 +238,8 @@ int build_command(int argc, char **argv) {
             "  device 17                       SC-8850 device number, 1..32\n"
             "  fps N                           Set project animation FPS\n"
             "  delta on|off                    Enable/disable SC-88 delta writes\n"
-            "  songlength TICKS                Optional end tick for looped animations\n\n"
+            "  songlength TICKS                End tick for loops and final image holds\n"
+            "  hold on|off                     Refresh static graphics (default on)\n\n"
 
             "Resources:\n"
             "  page N \"image.pbm\"             Load one image into SC-88 page N\n"
@@ -285,10 +286,11 @@ int build_command(int argc, char **argv) {
     char input_mid[1024] = "";
     char output_mid[1024] = "";
     int fps = DEFAULT_FPS;
+    int hold = 1;
     int delta_mode = 0;
     int target8850 = 0, delta_explicit = 0, device_id = 16;
     Sc8850Frames frames8850 = {0};
-    uint32_t song_length = 0;
+    uint32_t song_length = 0, last_frame_tick = 0;
     uint16_t division = TPQN;
 
     typedef struct {
@@ -349,6 +351,11 @@ int build_command(int argc, char **argv) {
                 fclose(f);
                 free(cmds);
                 return 1;
+            }
+        } else if (strncmp(p, "hold", 4) == 0 && isspace((unsigned char)p[4])) {
+            if (!parse_on_off(trim_left(p + 4), &hold)) {
+                fprintf(stderr, "%s:%d: hold must be on or off\n", project_file, line_no);
+                fclose(f); free(cmds); free(pages); free(anims); return 1;
             }
         } else if (strncmp(p, "target", 6) == 0 && isspace((unsigned char)p[6])) {
             if (strcmp(trim_left(p + 6), "sc8850")) {
@@ -1226,6 +1233,7 @@ int build_command(int argc, char **argv) {
                         continue;
                     }
 
+                    if (tick > last_frame_tick) last_frame_tick = tick;
                     if (!load_frame(matches.gl_pathv[idx], pixels)) {
                         globfree(&matches);
                         free_build_events(&events, &frames8850);
@@ -1326,12 +1334,27 @@ animation_images_done:
         }
     }
 
+    uint32_t hold_end = song_length > last_frame_tick ? song_length : last_frame_tick;
+    for (size_t i = 0; i < cmd_count; i++)
+        if (cmds[i].tick > hold_end) hold_end = cmds[i].tick;
+    for (size_t i = 0; i < frames8850.count; i++)
+        if (frames8850.items[i].tick > hold_end) hold_end = frames8850.items[i].tick;
     if (target8850) {
         int scheduled = sc8850_schedule(&frames8850, &events, division, device_id, !delta_mode);
         free(frames8850.items); frames8850.items = NULL;
         if (!scheduled) { free_build_events(&events, &frames8850); free(cmds); free(pages); free(anims); return 1; }
     }
 
+    /* A harmless marker preserves explicit silent tails, including hold off. */
+    if (hold_end) {
+        const uint8_t marker[] = {0xff, 0x06, 0};
+        if (!eventlist_add_copy(&events, hold_end, marker, sizeof(marker), order++)) {
+            free_build_events(&events, &frames8850); free(cmds); free(pages); free(anims); return 1;
+        }
+    }
+    if (hold && !display_hold_events(&events, division)) {
+        free_build_events(&events, &frames8850); free(cmds); free(pages); free(anims); return 1;
+    }
     if (!write_format0_from_events(output_mid, &events, division)) {
         free_build_events(&events, &frames8850);
         free(cmds);

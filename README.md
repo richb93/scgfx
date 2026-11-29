@@ -57,6 +57,9 @@ make test
 ./scgfx decode -format ascii animation.mid
 ./scgfx analyse -dump animation.mid
 
+# Build the bundled moving-block demo from its project and PBM frames:
+cd examples
+../scgfx compile sc8850_demo.scg
 ```
 
 Inputs are PBM P1/P4 at exactly 160x64, or text containing 64 rows of 160
@@ -187,3 +190,36 @@ This functionality is not documented by Roland anywhere and was discovered durin
 | YAMAHA MU100R | Y* | N | N | N  |
 
 \* Device must be in **TG300B mode**.
+
+### Holding static graphics
+
+SCG projects default to `hold on`. During a static hold the compiler refreshes
+SC-8850 160×64 graphics every 4 seconds (bottom band only), and legacy 16×16
+graphics every 1.5 seconds (complete image, or the current stored-page selection).
+Ordinary graphics updates restart the refresh countdown. Text and `page 0`
+stop the preceding graphic's hold. Text is not automatically repeated.
+
+Use `hold off` at the top of a project to allow the device's normal timeout.
+This suppresses keepalives; it does not clear the screen. Existing `time`
+commands still go to the device; use `hold off` when you want their timeout
+behaviour without automatic refresh.
+
+Use `songlength` to give the final image a finite hold duration:
+
+```scg
+target sc8850
+output "held.mid"
+hold on
+songlength 3840
+at 0 image "picture.pbm"
+```
+
+Without an input MIDI, 3840 project ticks is 20 seconds at 120 BPM/96 PPQN.
+With an input MIDI, ticks use its division and tempo map; its silent end tail
+also counts toward the hold duration. Without a specified duration, refreshes
+end at the last scheduled event/frame. A MIDI file cannot hold indefinitely,
+and the display times out naturally after refreshes stop.
+
+Keepalives use available MIDI wire-time gaps and never commit a partially
+uploaded SC-8850 frame. A saturated MIDI stream can delay a refresh; reserve
+some bandwidth if uninterrupted visibility is essential.
