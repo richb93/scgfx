@@ -40,7 +40,7 @@ Use one `target` directive at the top of an SCG project. Omission defaults to
 | `sc55` | 16×16, complete Roland writes | Roland, up to 32 characters | Basic image animations and holds |
 | `sc88` | 16×16, optional delta writes | Roland, up to 32 characters | Stored pages, page animations, display time |
 | `sc8850` | 16×16 legacy **and** 160×64, selected per image | Roland, up to 32 characters | Changed-band updates for 160×64 |
-| `yamaha` | 16×16, complete Yamaha writes | Yamaha, 32-byte ASCII payload | 250 ms bitmap holds |
+| `yamaha` | 16×16, complete Yamaha writes | Yamaha, 32-byte ASCII payload |
 
 For example, both images below retain their native encoding:
 
@@ -160,7 +160,7 @@ This functionality is not documented by Roland anywhere and was discovered durin
 ### Holding static graphics
 
 SCG projects default to `hold on`. During a static hold the compiler refreshes
-SC-8850 160×64 graphics every 4 seconds (bottom band only), and legacy 16×16
+SC-8850 160×64 graphics every 4 seconds (bottom band only), and Roland/Yamaha 16×16
 graphics every 1.5 seconds (complete image, or the current stored-page selection).
 Ordinary graphics updates restart the refresh countdown. `page 0` stops the preceding graphic's hold. Text commands leave bitmap
 refreshes and their countdown untouched; text is not automatically repeated.
@@ -217,9 +217,10 @@ at 96 text "HELLO YAMAHA"
 
 This holds the image for ten seconds with standalone project's 96 PPQN timing.
 Named image animations, `animate images`, `repeat` and `loop` also work.
-`hold on` is the default: resend the complete current image every 250 ms when
-ordinary frames are not already refreshing it. `hold off` disables those extra
-messages in a project. As with Roland, use `songlength` or an input song's end
+`hold on` is the default: resend the complete current image every 1.5 seconds when
+ordinary frames are not already refreshing it. This matches Roland 16×16
+holding and leaves a margin before the approximately two-second timeout.
+`hold off` disables those extra messages in a project. As with Roland, use `songlength` or an input song's end
 to define a final hold; no refreshes continue beyond the generated timeline.
 CLI encoding holds the final frame for one frame period, or until the input
 song ends, whichever is later.

@@ -10,7 +10,7 @@ void usage(void) {
         "    scgfx encode [-target sc55|sc88] [-v|-vv] [-fps N] [-delta] -o output.mid frame1.pbm ...\n\n"
         "  Yamaha XG 16x16 bitmap images/animation:\n"
         "    scgfx encode -target yamaha [-fps N] [-device 1..16] -o out.mid frame*.pbm\n"
-        "      Complete frames; static holds refreshed every 250 ms.\n\n"
+        "      Complete frames; static holds refreshed every 1.5 seconds.\n\n"
         "  SC-8850 images/animation (16x16 legacy or 160x64 changed bands):\n"
         "    scgfx encode -target sc8850 [-fps N] [-full] [-device 1..32] -o out.mid frame*.pbm\n"
         "      Also supports -m input.mid and -interleave; packets are bandwidth scheduled.\n\n"

@@ -49,13 +49,13 @@ class YamahaTests(unittest.TestCase):
             self.assertIn(b'\xf0\x37\x43\x10\x4c', (self.d/'out.mid').read_bytes())
     def test_hold_default_off_and_replacement(self):
         self.image('a.pbm',[(0,0)]);self.image('b.pbm',[(15,15)])
-        self.project(timeline='at 0 image "a.pbm"\nat 96 image "b.pbm"')
-        div,m=self.sysex();self.assertEqual([t for t,e in m],[0,48,96,144])
+        self.project(duration=1344,timeline='at 0 image "a.pbm"\nat 384 image "b.pbm"')
+        div,m=self.sysex();self.assertEqual([t for t,e in m],[0,288,384,672,960,1248])
         self.assertEqual(m[0][1],m[1][1]);self.assertEqual(m[2][1],m[3][1])
         self.assertNotEqual(m[0][1],m[2][1])
-        self.project('hold off');self.assertEqual(len(self.sysex()[1]),1)
+        self.project('hold off',duration=1344);self.assertEqual(len(self.sysex()[1]),1)
         self.runsc('encode','-yamaha','-fps','1','-o','out.mid','a.pbm')
-        div,m=self.sysex();self.assertEqual([t/(div*2) for t,e in m],[0,.25,.5,.75])
+        div,m=self.sysex();self.assertEqual([t/(div*2) for t,e in m],[0])
     def test_device_and_named_animation(self):
         self.image('a.pbm',[(0,0)])
         self.runsc('encode','-yamaha','-device','16','-o','out.mid','a.pbm')
@@ -81,6 +81,15 @@ class YamahaTests(unittest.TestCase):
         self.assertEqual((self.d/'default.mid').read_bytes(),(self.d/'explicit.mid').read_bytes())
         self.runsc('encode','-o','out.mid','a.pbm')
         self.assertEqual(self.sysex()[1][0][1][1],0x41)
+        # Both manufacturer formats must use the same hold schedule.
+        schedules=[]
+        for target in ['sc55','yamaha']:
+            (self.d/'test.scg').write_text(f'target {target}\noutput "out.mid"\nsonglength 1920\nat 0 image "a.pbm"\n')
+            self.runsc('compile','test.scg')
+            schedules.append([t for t,e in self.sysex()[1]])
+        self.assertEqual(schedules[0],list(range(0,1920,288)))
+        self.assertEqual(schedules[0],schedules[1])
+
     def test_text_payload_padding_device_and_truncation(self):
         for text in ['', 'HELLO', 'A'*32, 'B'*35]:
             self.project('device 16',f'at 0 text "{text}"')
@@ -94,10 +103,10 @@ class YamahaTests(unittest.TestCase):
 
     def test_text_does_not_cancel_or_restart_bitmap_hold(self):
         self.image('a.pbm',[(0,15),(14,1)])
-        self.project(timeline='at 0 image "a.pbm"\nat 24 text "HELLO"\nat 120 text "WORLD"')
+        self.project(duration=960,timeline='at 0 image "a.pbm"\nat 24 text "HELLO"\nat 120 text "WORLD"')
         _,m=self.sysex();graphics=[(t,e) for t,e in m if e[4]==7]
         text=[(t,e) for t,e in m if e[4]==6]
-        self.assertEqual([t for t,e in graphics],[0,48,96,144])
+        self.assertEqual([t for t,e in graphics],[0,288,576,864])
         self.assertTrue(all(e==graphics[0][1] for t,e in graphics))
         self.assertEqual([t for t,e in text],[24,120])
         self.project('hold off',timeline='at 0 image "a.pbm"\nat 24 text "HELLO"')
@@ -106,7 +115,7 @@ class YamahaTests(unittest.TestCase):
     def test_merge_and_interleave_tempo(self):
         self.image('a.pbm',[(6,7)])
         source=midi([(0,b'\xff\x51\x03\x07\xa1\x20'),(0,b'\x90\x3c\x40'),
-                     (48,b'\x80\x3c\0'),(96,b'\xff\x51\x03\x0f\x42\x40')],division=96,end=192)
+                     (48,b'\x80\x3c\0'),(96,b'\xff\x51\x03\x0f\x42\x40')],division=96,end=480)
         (self.d/'song.mid').write_bytes(source)
         for flags in [[],['-interleave']]:
             self.runsc('encode','-yamaha','-m','song.mid',*flags,'-o','out.mid','a.pbm')
@@ -114,12 +123,12 @@ class YamahaTests(unittest.TestCase):
             self.assertEqual(fmt,0 if flags else 1)
             if not flags:self.assertEqual((self.d/'out.mid').read_bytes()[14:14+len(source)-14],source[14:])
             div,m=self.sysex();seconds=lambda t:t/192 if t<=96 else .5+(t-96)/96
-            self.assertEqual(len(m),6)
-            for (t,e),want in zip(m,[0,.25,.5,.75,1,1.25]):
+            self.assertEqual(len(m),3)
+            for (t,e),want in zip(m,[0,1.5,3]):
                 self.assertAlmostEqual(seconds(t),want,delta=.011)
-        self.project('input "song.mid"',duration=192)
-        self.assertEqual(len(self.sysex()[1]),6)
-        for (t,e),want in zip(self.sysex()[1],[0,48,96,120,144,168]):
+        self.project('input "song.mid"',duration=480)
+        self.assertEqual(len(self.sysex()[1]),3)
+        for (t,e),want in zip(self.sysex()[1],[0,192,336]):
             self.assertLessEqual(abs(t-want),1)
 
 if __name__=='__main__':unittest.main(verbosity=2)

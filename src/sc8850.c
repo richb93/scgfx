@@ -530,7 +530,9 @@ int display_hold_events(EventList *events, uint16_t division) {
     size_t original_count = events->count;
     uint8_t refresh[128], fb[64] = {0}, known[64] = {0};
     uint32_t refresh_len = 0;
-    long double deadline = 0, busy_end = 0, interval = 1500000;
+    /* Shared safety margin below the roughly two-second 16x16 timeout. */
+    const long double bitmap16_hold_us = 1500000;
+    long double deadline = 0, busy_end = 0, interval = bitmap16_hold_us;
     int pending = 0, active = 0, ok = 0;
     for (size_t i = 0; i < original_count; i++) {
         /* Appending may relocate the event array. Its owned data stays valid. */
@@ -561,7 +563,7 @@ int display_hold_events(EventList *events, uint16_t division) {
         if (len == 55 && p[0] == 0x43 && (p[1] & 0xf0) == 0x10 &&
             p[2] == 0x4c && p[3] == 7 && p[4] == 0 && p[5] == 0 && p[54] == 0xf7) {
             memcpy(refresh, e.data, e.len); refresh_len = e.len;
-            interval = 250000; active = 1; pending = 0;
+            interval = bitmap16_hold_us; active = 1; pending = 0;
             deadline = now + interval;
             continue;
         }
@@ -581,11 +583,11 @@ int display_hold_events(EventList *events, uint16_t division) {
             if (!full) goto done;
             memcpy(refresh, full, refresh_len); free(full);
             refresh[3] = p[1]; /* Preserve the device ID. */
-            pending = 0; interval = 1500000;
+            pending = 0; interval = bitmap16_hold_us;
         } else if (p[4] == 0x10 && p[5] == 0x20 && p[6] == 0 && n == 1) {
             /* Page zero returns to the regular display. Other pages are held
              * by repeating their selection, not by replacing page memory. */
-            active = p[7] != 0; pending = 0; interval = 1500000;
+            active = p[7] != 0; pending = 0; interval = bitmap16_hold_us;
             memcpy(refresh, e.data, e.len); refresh_len = e.len;
             memset(known, 0, sizeof(known));
         } else continue; /* Text does not change bitmap state or its timer. */

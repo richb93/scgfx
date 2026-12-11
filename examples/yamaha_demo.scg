@@ -1,7 +1,7 @@
 # Run from examples: ../scgfx compile yamaha_demo.scg
 target yamaha
 output "yamaha_demo.mid"
-# Ten seconds. hold on is the default (250 ms refreshes).
+# Ten seconds. hold on is the default (1.5 seconds refreshes).
 songlength 1920
 at 0 image "yamaha_demo.pbm"
 # Text should leave the bitmap refresh running independently.
