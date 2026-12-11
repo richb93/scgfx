@@ -1,15 +1,38 @@
 # Run from the examples directory:
 #   ../scgfx compile sc8850_demo.scg
-# 160x64 PBM frames: one round trip of an 8x4 block at 13 fps.
+# High-resolution animation, then legacy 16x16 numbers 1-10.
 # Standalone project ticks use 96 PPQN (192 ticks per second).
 target sc8850
 device 17
 output "sc8850_demo.mid"
 fps 13
+# Let the full-screen image expire before switching to legacy graphics.
+# Automatic holds would otherwise keep refreshing it during the gap.
+hold off
+# End at 21.5 seconds, after number 10 has been shown for one second.
+songlength 4128
 animation motion "sc8850_frames/frame*.pbm"
+animation numbers "numbers/*.pbm"
 
 # Upload the complete first image before starting the animation.
 at 0 image "sc8850_frames/frame0000.pbm"
 # 120 ticks = 0.625 seconds, enough for the initial full-screen transfer.
 # The repeated first frame is automatically omitted as unchanged.
 at 120 play motion
+
+# The final full-screen transfer finishes at about 6.24 seconds.
+# It remains visible for five seconds; start at 11.5 seconds for a margin.
+# Legacy writes during that timeout are ignored, so do not send them earlier.
+at 2208 play numbers fps 1
+
+# Repeat the mode label alongside each number throughout the count.
+at 2208 text "16x16 mode"
+at 2400 text "16x16 mode"
+at 2592 text "16x16 mode"
+at 2784 text "16x16 mode"
+at 2976 text "16x16 mode"
+at 3168 text "16x16 mode"
+at 3360 text "16x16 mode"
+at 3552 text "16x16 mode"
+at 3744 text "16x16 mode"
+at 3936 text "16x16 mode"
