@@ -124,7 +124,7 @@ I didn't write any code. Other than this readme, scgfx is the result of me discu
 
 It wasn't until quite late into the project that I realised that the Sound Canvas manuals actually described the display data SysEx, as well as the text display. Finally, the page data information was implemented based on the information provided in the SC-88 manual.
 
-scgfx is already at v3.1 as it went from a small C program that could encode a folder of images to what it is now, split out into multiple modules.
+scgfx is now at v4.0 as it went from a small C program that could encode a folder of images to what it is now, split out into multiple modules.
 
 I have written zero lines of code. The extent of my input has been tweaking the instructions displayed when run.
 
