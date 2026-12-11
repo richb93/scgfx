@@ -224,3 +224,28 @@ holding and leaves a margin before the approximately two-second timeout.
 to define a final hold; no refreshes continue beyond the generated timeline.
 CLI encoding holds the final frame for one frame period, or until the input
 song ends, whichever is later.
+## Bouncing image animations
+
+Add `bounce` to play the source images forward and then backward. It works
+with 16×16 images on all targets and 160×64 images on `sc8850`, through either
+named animations or `animate images`:
+
+```text
+animation motion "frames/*.pbm"
+at 0 play motion fps 13 bounce
+```
+
+For source frames A B C D, one bounce plays A B C D C B A. Endpoints are not
+repeated at direction changes. `bounce repeat 3` plays three complete round
+trips, sharing the A frame between trips. `bounce loop` continues until the
+input MIDI ends or `songlength` is reached; it requires an end time and does
+not emit a frame at or after that time. There is no separate stop command.
+
+```text
+at 0 animate images "frames/*.pbm" fps 13 bounce repeat 3
+```
+
+A single-image bounce plays that image once per repetition. Existing hold
+and bandwidth rules still apply. Bounce is for image animations, not SC-88
+stored-page animations. The SC-8850 demo uses 37 source images to produce its
+original 73-frame round trip, followed by the timeout gap and 16×16 count.

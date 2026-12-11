@@ -89,12 +89,14 @@ static int parse_animation_options(char **p,
                                    int project_fps,
                                    int *fps_out,
                                    int *times_out,
-                                   int *loop_out) {
+                                   int *loop_out,
+                                   int *bounce_out) {
     char tok[64];
 
     *fps_out = project_fps;
     *times_out = 1;
     *loop_out = 0;
+    *bounce_out = 0;
 
     while (**p) {
         if (!build_next_token(p, tok, sizeof(tok)))
@@ -146,6 +148,9 @@ static int parse_animation_options(char **p,
 
             if (!build_next_token(p, tok, sizeof(tok)) || strcmp(tok, "times") != 0)
                 return 0;
+        } else if (strcmp(tok, "bounce") == 0) {
+            if (*bounce_out) return 0;
+            *bounce_out = 1;
         } else if (strcmp(tok, "loop") == 0) {
             *loop_out = 1;
         } else {
@@ -303,6 +308,7 @@ int build_command(int argc, char **argv) {
         int anim_fps;
         int times;
         int loop;
+        int bounce;
     } ProjectCommand;
 
     typedef struct {
@@ -689,7 +695,7 @@ int build_command(int argc, char **argv) {
                         return 1;
                     }
 
-                    if (!parse_animation_options(&p, fps, &c->anim_fps, &c->times, &c->loop)) {
+                    if (!parse_animation_options(&p, fps, &c->anim_fps, &c->times, &c->loop, &c->bounce)) {
                         fprintf(stderr,
                                 "%s:%d: expected syntax: at <tick> animate pages 1-6 [fps 10] [repeat 15|loop]\n",
                                 project_file, line_no);
@@ -712,9 +718,9 @@ int build_command(int argc, char **argv) {
                         return 1;
                     }
 
-                    if (!parse_animation_options(&p, fps, &c->anim_fps, &c->times, &c->loop)) {
+                    if (!parse_animation_options(&p, fps, &c->anim_fps, &c->times, &c->loop, &c->bounce)) {
                         fprintf(stderr,
-                                "%s:%d: expected syntax: at <tick> animate images \"frames/frame*.pbm\" [fps 10] [repeat 3|loop]\n",
+                                "%s:%d: expected syntax: at <tick> animate images \"frames/frame*.pbm\" [fps 10] [bounce] [repeat 3|loop]\n",
                                 project_file, line_no);
                         fclose(f);
                         free(cmds);
@@ -771,9 +777,9 @@ int build_command(int argc, char **argv) {
                     strncpy(c->arg, found->arg, sizeof(c->arg) - 1);
                 }
 
-                if (!parse_animation_options(&p, fps, &c->anim_fps, &c->times, &c->loop)) {
+                if (!parse_animation_options(&p, fps, &c->anim_fps, &c->times, &c->loop, &c->bounce)) {
                     fprintf(stderr,
-                            "%s:%d: expected syntax: at <tick> play %s [fps 10] [repeat 3|loop]\n",
+                            "%s:%d: expected syntax: at <tick> play %s [fps 10] [bounce] [repeat 3|loop]\n",
                             project_file, line_no, name);
                     fclose(f);
                     free(cmds);
@@ -817,6 +823,12 @@ int build_command(int argc, char **argv) {
     if ((!target88 && needs_pages) || (delta_mode && !target88 && !target8850)) {
         fprintf(stderr, "Pages, page animations and time require target sc88; legacy delta writes also require sc88\n");
         free(cmds); free(pages); free(anims); return 1;
+    }
+    for (size_t i = 0; i < cmd_count; i++) {
+        if (cmds[i].bounce && strcmp(cmds[i].command, "animate_images")) {
+            fprintf(stderr, "bounce requires an image animation\n");
+            free(cmds); free(pages); free(anims); return 1;
+        }
     }
     if (target8850 && !delta_explicit) delta_mode = 1;
 
@@ -1200,110 +1212,99 @@ int build_command(int argc, char **argv) {
                 return 1;
             }
 
-            if (c->loop) {
-                uint32_t cycle_ticks;
+            if (c->loop && song_length <= c->tick) {
+                fprintf(stderr, "%s: animate images loop needs input MIDI length or songlength setting\n", project_file);
+                globfree(&matches); free_build_events(&events, &frames8850);
+                free(cmds); free(pages); free(anims); return 1;
+            }
 
-                if (song_length <= c->tick) {
-                    fprintf(stderr,
-                            "%s: animate images loop at tick %u needs input MIDI length or songlength setting\n",
-                            project_file, c->tick);
+            /* A round trip shares its first/last frame with adjacent trips. */
+            uint64_t count = matches.gl_pathc;
+            uint64_t period = c->bounce && count > 1 ? 2 * (count - 1) : count;
+            if (count > UINT64_MAX / 2 || period > (UINT64_MAX - 1) / (unsigned)c->times) {
+                fprintf(stderr, "Image animation is too long\n");
+                globfree(&matches); free_build_events(&events, &frames8850);
+                free(cmds); free(pages); free(anims); return 1;
+            }
+            uint64_t total = period * (unsigned)c->times + (c->bounce && count > 1);
+            for (uint64_t step = 0; c->loop || step < total; step++) {
+                uint64_t phase = step % period;
+                size_t idx = (size_t)(phase < count ? phase : period - phase);
+                uint8_t pixels[16][16], fb[64];
+                uint32_t tick;
+                if (target8850 || yamaha || c->bounce) {
+                    if (!sc8850_animation_tick(&events, division, c->tick,
+                                              step, c->anim_fps, &tick)) {
+                        globfree(&matches); free_build_events(&events, &frames8850);
+                        free(cmds); free(pages); free(anims); return 1;
+                    }
+                } else {
+                    if (c->tick > 0x0ffffffeU ||
+                        step > (0x0ffffffeU - c->tick) / ticks_per_anim_frame) {
+                        fprintf(stderr, "Image animation exceeds MIDI tick range\n");
+                        globfree(&matches); free_build_events(&events, &frames8850);
+                        free(cmds); free(pages); free(anims); return 1;
+                    }
+                    tick = c->tick + (uint32_t)step * ticks_per_anim_frame;
+                }
+                if (c->loop && tick >= song_length) break;
+                if (target8850) {
+                    if (!sc8850_queue_image(&frames8850, matches.gl_pathv[idx], tick, order++)) {
+                        globfree(&matches); free_build_events(&events, &frames8850);
+                        free(cmds); free(pages); free(anims); return 1;
+                    }
+                    inserted++;
+                    continue;
+                }
+
+                if (tick > last_frame_tick) last_frame_tick = tick;
+                if (!load_frame(matches.gl_pathv[idx], pixels)) {
                     globfree(&matches);
                     free_build_events(&events, &frames8850);
                     free(cmds);
-                    free(pages);
-                    free(anims);
                     return 1;
                 }
 
-                cycle_ticks = (uint32_t)matches.gl_pathc * ticks_per_anim_frame;
-                c->times = (int)((song_length - c->tick + cycle_ticks - 1) / cycle_ticks);
+                build_framebuffer(pixels, fb);
 
-                if (c->times < 1)
-                    c->times = 1;
-            }
+                if (delta_mode) {
+                    stats.frames_total++;
+                    stats.full_equivalent_bytes += FULL_FRAME_EVENT_BYTES;
+                }
 
-            if ((target8850 || yamaha) && c->loop) c->times = INT_MAX;
+                if (!delta_mode || !have_prev) {
+                    ev = yamaha ? make_yamaha_event(pixels, device_id, &evlen) : make_sc55_event_data(fb, &evlen);
 
-            for (int rep = 0; rep < c->times; rep++) {
-                for (size_t idx = 0; idx < matches.gl_pathc; idx++) {
-                    uint8_t pixels[16][16], fb[64];
-                    uint32_t tick = c->tick +
-                        (uint32_t)((rep * matches.gl_pathc) + idx) * ticks_per_anim_frame;
-
-                    if (yamaha) {
-                        if (!sc8850_animation_tick(&events, division, c->tick,
-                                (uint64_t)rep * matches.gl_pathc + idx, c->anim_fps, &tick)) {
-                            globfree(&matches); free_build_events(&events, &frames8850);
-                            free(cmds); free(pages); free(anims); return 1;
-                        }
-                        if (c->loop && tick >= song_length) goto animation_images_done;
-                    }
-                    if (target8850) {
-                        if (!sc8850_animation_tick(&events, division, c->tick,
-                                                  (uint64_t)rep * matches.gl_pathc + idx,
-                                                  c->anim_fps, &tick)) {
-                            globfree(&matches); free_build_events(&events, &frames8850);
-                            free(cmds); free(pages); free(anims); return 1;
-                        }
-                        if (c->loop && tick >= song_length) goto animation_images_done;
-                        if (!sc8850_queue_image(&frames8850, matches.gl_pathv[idx], tick, order++)) {
-                            globfree(&matches); free_build_events(&events, &frames8850);
-                            free(cmds); free(pages); free(anims); return 1;
-                        }
-                        inserted++;
-                        continue;
-                    }
-
-                    if (tick > last_frame_tick) last_frame_tick = tick;
-                    if (!load_frame(matches.gl_pathv[idx], pixels)) {
+                    if (!ev || !eventlist_add_take(&events, tick, ev, evlen, order++)) {
+                        free(ev);
                         globfree(&matches);
                         free_build_events(&events, &frames8850);
                         free(cmds);
                         return 1;
                     }
 
-                    build_framebuffer(pixels, fb);
-
                     if (delta_mode) {
-                        stats.frames_total++;
-                        stats.full_equivalent_bytes += FULL_FRAME_EVENT_BYTES;
+                        stats.full_frames++;
+                        stats.full_packets++;
+                        stats.actual_graphics_bytes += evlen;
                     }
+                } else {
+                    int runs = add_delta_events(&events, tick, prev_fb, fb,
+                                                &order, delta_mode ? &stats : NULL);
 
-                    if (!delta_mode || !have_prev) {
-                        ev = yamaha ? make_yamaha_event(pixels, device_id, &evlen) : make_sc55_event_data(fb, &evlen);
-
-                        if (!ev || !eventlist_add_take(&events, tick, ev, evlen, order++)) {
-                            free(ev);
-                            globfree(&matches);
-                            free_build_events(&events, &frames8850);
-                            free(cmds);
-                            return 1;
-                        }
-
-                        if (delta_mode) {
-                            stats.full_frames++;
-                            stats.full_packets++;
-                            stats.actual_graphics_bytes += evlen;
-                        }
-                    } else {
-                        int runs = add_delta_events(&events, tick, prev_fb, fb,
-                                                    &order, delta_mode ? &stats : NULL);
-
-                        if (runs < 0) {
-                            globfree(&matches);
-                            free_build_events(&events, &frames8850);
-                            free(cmds);
-                            return 1;
-                        }
+                    if (runs < 0) {
+                        globfree(&matches);
+                        free_build_events(&events, &frames8850);
+                        free(cmds);
+                        return 1;
                     }
-
-                    memcpy(prev_fb, fb, 64);
-                    have_prev = 1;
-                    inserted++;
                 }
+
+                memcpy(prev_fb, fb, 64);
+                have_prev = 1;
+                inserted++;
             }
 
-animation_images_done:
             globfree(&matches);
         } else if (strcmp(c->command, "image") == 0) {
             if (target8850) {

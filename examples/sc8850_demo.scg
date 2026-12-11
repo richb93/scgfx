@@ -18,7 +18,7 @@ animation numbers "numbers/*.pbm"
 at 0 image "sc8850_frames/frame0000.pbm"
 # 120 ticks = 0.625 seconds, enough for the initial full-screen transfer.
 # The repeated first frame is automatically omitted as unchanged.
-at 120 play motion
+at 120 play motion bounce
 
 # The final full-screen transfer finishes at about 6.24 seconds.
 # It remains visible for five seconds; start at 11.5 seconds for a margin.
