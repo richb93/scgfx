@@ -77,20 +77,57 @@ done:
     return ok;
 }
 
-int sc8850_queue_image(Sc8850Frames *frames, const char *path,
-                      uint32_t tick, uint32_t order) {
-    uint8_t pixels[64][160];
-    if (!load_pixels(path, pixels)) return 0;
+static Sc8850Frame *queue_item(Sc8850Frames *frames, uint32_t tick, uint32_t order) {
     if (frames->count == frames->cap) {
         size_t cap = frames->cap ? frames->cap * 2 : 32;
-        if (cap > SIZE_MAX / sizeof(Sc8850Frame)) return 0;
+        if (cap > SIZE_MAX / sizeof(Sc8850Frame)) return NULL;
         Sc8850Frame *items = realloc(frames->items, cap * sizeof(*items));
-        if (!items) return 0;
+        if (!items) return NULL;
         frames->items = items; frames->cap = cap;
     }
     Sc8850Frame *frame = &frames->items[frames->count++];
-    frame->tick = tick; frame->order = order;
-    memset(frame->fb, 0, sizeof(frame->fb));
+    memset(frame, 0, sizeof(*frame)); frame->tick = tick; frame->order = order;
+    return frame;
+}
+
+int sc8850_queue_event(Sc8850Frames *frames, const MidiEvent *event) {
+    if (event->len > SC8850_FRAME_BYTES) return 0;
+    Sc8850Frame *frame = queue_item(frames, event->tick, event->order);
+    if (!frame) return 0;
+    frame->event_len = event->len; memcpy(frame->fb, event->data, event->len);
+    return 1;
+}
+
+int sc8850_queue_image(Sc8850Frames *frames, const char *path,
+                      uint32_t tick, uint32_t order) {
+    /* Read dimensions only to choose a decoder. Each decoder validates the
+     * complete image, so malformed/other sizes are never silently resized. */
+    FILE *f = fopen(path, "rb");
+    if (!f) { perror(path); return 0; }
+    int a = fgetc(f), b = fgetc(f); rewind(f);
+    int legacy = 0;
+    if (a == 'P' && (b == '1' || b == '4')) {
+        char magic[32], w[32], h[32];
+        if (token(f, magic, sizeof(magic)) && token(f, w, sizeof(w)) && token(f, h, sizeof(h)))
+            legacy = !strcmp(w, "16") && !strcmp(h, "16");
+    } else {
+        char line[164];
+        if (fgets(line, sizeof(line), f)) legacy = strcspn(line, "\r\n") == 16;
+    }
+    fclose(f);
+    if (legacy) {
+        uint8_t pixels[16][16], fb[64]; uint32_t len;
+        if (!load_frame(path, pixels)) return 0;
+        build_framebuffer(pixels, fb);
+        uint8_t *data = make_sc55_event_data(fb, &len);
+        if (!data) return 0;
+        MidiEvent event = {0}; event.tick = tick; event.order = order; event.data = data; event.len = len;
+        int ok = sc8850_queue_event(frames, &event); free(data); return ok;
+    }
+    uint8_t pixels[64][160];
+    if (!load_pixels(path, pixels)) return 0;
+    Sc8850Frame *frame = queue_item(frames, tick, order);
+    if (!frame) return 0;
     for (int y = 0; y < 64; y++)
         for (int x = 0; x < 160; x++)
             frame->fb[y * 27 + x / 6] |= pixels[y][x] << (5 - x % 6);
@@ -183,7 +220,7 @@ int sc8850_schedule(Sc8850Frames *frames, EventList *events,
                    uint16_t division, int device_id, int full) {
     Clock clock;
     Busy *busy = NULL;
-    size_t busy_count = 0, busy_pos = 0, packets = 0, identical = 0, delayed = 0;
+    size_t busy_count = 0, busy_pos = 0, packets = 0, identical = 0, delayed = 0, total_bytes = 0;
     uint8_t previous[SC8850_FRAME_BYTES] = {0};
     long double available = 0, last_frame_start = 0;
     uint32_t end_tick = 0;
@@ -213,7 +250,8 @@ int sc8850_schedule(Sc8850Frames *frames, EventList *events,
     for (size_t f = 0; f < frames->count; f++) {
         const Sc8850Frame *frame = &frames->items[f];
         int bands[16], count = 0;
-        if (have_previous && !full && !memcmp(previous, frame->fb, sizeof(previous))) {
+        int legacy = frame->event_len != 0;
+        if (!legacy && have_previous && !full && !memcmp(previous, frame->fb, sizeof(previous))) {
             identical++;
             /* Retain trailing still-image duration without another SysEx. */
             long double hold = tick_us(&clock, frame->tick);
@@ -221,35 +259,44 @@ int sc8850_schedule(Sc8850Frames *frames, EventList *events,
             if (!us_tick(&clock, hold, &end_tick)) goto done;
             continue;
         }
-        for (int band = 0; band < 15; band++)
-            if (!have_previous || full || memcmp(previous + band * 108, frame->fb + band * 108, 108))
-                bands[count++] = band;
-        bands[count++] = 15; /* Always last; current pixels, never a blank trigger. */
+        if (!legacy) {
+            for (int band = 0; band < 15; band++)
+                if (!have_previous || full || memcmp(previous + band * 108, frame->fb + band * 108, 108))
+                    bands[count++] = band;
+            bands[count++] = 15;
+        } else count = 1; /* Always last; current pixels, never a blank trigger. */
         long double desired = tick_us(&clock, frame->tick);
         long double start = desired > available ? desired : available;
         long double first_start = start;
         for (int b = 0; b < count; b++) {
             uint32_t tick;
+            MidiEvent raw = {0}; raw.data = (uint8_t *)frame->fb; raw.len = frame->event_len;
+            uint32_t bytes = legacy ? wire_bytes(&raw) : SC8850_WIRE_BYTES;
+            long double slot_us = legacy ? bytes * 320.L + 1240 : SC8850_PACKET_US;
             /* Find a slot for the complete packet. Never split a SysEx around
              * a music event, move a music event, or trust USB's faster delivery. */
             for (;;) {
                 if (!us_tick(&clock, start, &tick)) goto done;
                 start = tick_us(&clock, tick);
                 while (busy_pos < busy_count && busy[busy_pos].end <= start) busy_pos++;
-                if (busy_pos == busy_count || start + SC8850_PACKET_US <= busy[busy_pos].start) break;
+                if (busy_pos == busy_count || start + slot_us <= busy[busy_pos].start) break;
                 start = busy[busy_pos++].end;
             }
             if (b == 0) first_start = start;
             uint32_t len;
-            uint8_t *ev = make_dt1_event_data_addr(0x20, (uint8_t)bands[b], 0,
+            uint8_t *ev;
+            if (legacy) {
+                len = frame->event_len; ev = malloc(len);
+                if (ev) memcpy(ev, frame->fb, len);
+            } else ev = make_dt1_event_data_addr(0x20, (uint8_t)bands[b], 0,
                                                    frame->fb + bands[b] * 108, 108, &len);
             if (!ev) goto done;
             ev[3] = (uint8_t)device_id; /* F0, one-byte SMF length, 41, dev. */
             if (!eventlist_add_take(events, tick, ev, len, 2000000000u + (uint32_t)packets)) {
                 free(ev); goto done;
             }
-            packets++;
-            start += b + 1 < count ? SC8850_PACKET_US : SC8850_WIRE_BYTES * 320;
+            packets++; total_bytes += bytes;
+            start += b + 1 < count ? slot_us : bytes * 320.L;
         }
         trace_printf("SC8850 frame=%zu requested_tick=%u bands=%d start_us=%.3Lf end_us=%.3Lf\n",
                      f + 1, frame->tick, count, first_start, start);
@@ -257,14 +304,16 @@ int sc8850_schedule(Sc8850Frames *frames, EventList *events,
         last_frame_start = first_start;
         available = start;
         if (!us_tick(&clock, available, &end_tick)) goto done;
-        memcpy(previous, frame->fb, sizeof(previous)); have_previous = 1;
+        if (!legacy) { memcpy(previous, frame->fb, sizeof(previous)); have_previous = 1; }
+        else if (frame->event_len > 8 && frame->fb[6] == 0x10 && frame->fb[7] == 1)
+            have_previous = 0; /* A later full-screen image must be displayed again. */
     }
     if (frames->count) {
         const uint8_t marker[] = {255, 6, 0};
         if (!eventlist_add_copy(events, end_tick, marker, sizeof(marker), UINT32_MAX)) goto done;
     }
-    printf("SC-8850: %zu source frames, %zu unchanged, %zu packets (%zu wire bytes)\n",
-           frames->count, identical, packets, packets * (size_t)SC8850_WIRE_BYTES);
+    printf("SC-8850: %zu display updates, %zu unchanged, %zu packets (%zu wire bytes)\n",
+           frames->count, identical, packets, total_bytes);
     printf("Packet spacing: 39 ms within frames, at least 37.76 ms between frames; band 0F commits.\n");
     if (delayed)
         printf("Bandwidth scheduling delayed %zu frame(s); all frames retained, music ticks unchanged.\n", delayed);
@@ -377,7 +426,7 @@ int sc8850_encode(int argc, char **argv) {
         uint32_t tick;
         /* Initial upload is outside the animation FPS budget. Subsequent
          * source-frame times start after the first 16 packets can finish. */
-        long double us = i == arg ? 0 : 16.L * SC8850_PACKET_US +
+        long double us = i == arg ? 0 : (frames.items[0].event_len ? 74.L * 320 : 16.L * SC8850_PACKET_US) +
                               (long double)(i - arg) * 1000000 / fps;
         if (!us_tick(&clock, us, &tick) ||
             !sc8850_queue_image(&frames, argv[i], tick, (uint32_t)(i - arg))) {
@@ -391,7 +440,7 @@ int sc8850_encode(int argc, char **argv) {
         EventList generated = {events.events + music_count, events.count - music_count, 0};
         ok = write_merged(output, source, source_size, &generated);
     } else ok = write_format0_from_events(output, &events, division);
-    if (ok) printf("Generated %s (SC-8850 160x64, requested %d fps, device %d)\n", output, fps, device + 1);
+    if (ok) printf("Generated %s (SC-8850 mixed-size images, requested %d fps, device %d)\n", output, fps, device + 1);
     goto done;
 usage_error:
     fprintf(stderr, "Usage: scgfx encode -target sc8850 [-fps 1..1000] [-full|-delta]\n"
@@ -509,6 +558,13 @@ int display_hold_events(EventList *events, uint16_t division) {
         if (!read_varlen_from_buf(e.data, e.len, &pos, &len) ||
             len < 9 || len > e.len - pos) continue;
         const uint8_t *p = e.data + pos;
+        if (len == 55 && p[0] == 0x43 && (p[1] & 0xf0) == 0x10 &&
+            p[2] == 0x4c && p[3] == 7 && p[4] == 0 && p[5] == 0 && p[54] == 0xf7) {
+            memcpy(refresh, e.data, e.len); refresh_len = e.len;
+            interval = 250000; active = 1; pending = 0;
+            deadline = now + interval;
+            continue;
+        }
         if (p[0] != 0x41 || p[2] != 0x45 || p[3] != 0x12) continue;
         uint32_t n = len - 9;
         if (p[4] == 0x20 && p[5] < 16 && p[6] == 0 && n == 108) {
@@ -532,10 +588,7 @@ int display_hold_events(EventList *events, uint16_t division) {
             active = p[7] != 0; pending = 0; interval = 1500000;
             memcpy(refresh, e.data, e.len); refresh_len = e.len;
             memset(known, 0, sizeof(known));
-        } else if (p[4] == 0x10 && p[5] == 0 && p[6] == 0) {
-            active = 0; pending = 0; /* Do not resurrect graphics over text. */
-            memset(known, 0, sizeof(known));
-        } else continue;
+        } else continue; /* Text does not change bitmap state or its timer. */
         deadline = now + interval;
     }
     ok = 1;

@@ -234,8 +234,8 @@ int build_command(int argc, char **argv) {
             "Project settings:\n"
             "  output \"out.mid\"                 Set output MIDI filename\n"
             "  input \"song.mid\"                 Optional Format 0 input MIDI\n"
-            "  target sc8850                   Optional 160x64 full-screen mode\n"
-            "  device 17                       SC-8850 device number, 1..32\n"
+            "  target sc55|sc88|sc8850|yamaha   Device family (default sc55)\n"
+            "  device 17                       Device: Roland 1..32, Yamaha 1..16\n"
             "  fps N                           Set project animation FPS\n"
             "  delta on|off                    Enable/disable SC-88 delta writes\n"
             "  songlength TICKS                End tick for loops and final image holds\n"
@@ -262,6 +262,7 @@ int build_command(int argc, char **argv) {
             "  at TICK play NAME [fps N] [repeat N|loop]\n\n"
 
             "Example:\n"
+            "  target sc88\n"
             "  output \"demo.mid\"\n"
             "  input \"song.mid\"\n"
             "  fps 10\n"
@@ -286,9 +287,9 @@ int build_command(int argc, char **argv) {
     char input_mid[1024] = "";
     char output_mid[1024] = "";
     int fps = DEFAULT_FPS;
-    int hold = 1;
+    int hold = 1, yamaha = 0, device_explicit = 0;
     int delta_mode = 0;
-    int target8850 = 0, delta_explicit = 0, device_id = 16;
+    int target8850 = 0, target88 = 0, target_seen = 0, delta_explicit = 0, device_id = 16;
     Sc8850Frames frames8850 = {0};
     uint32_t song_length = 0, last_frame_tick = 0;
     uint16_t division = TPQN;
@@ -357,19 +358,26 @@ int build_command(int argc, char **argv) {
                 fprintf(stderr, "%s:%d: hold must be on or off\n", project_file, line_no);
                 fclose(f); free(cmds); free(pages); free(anims); return 1;
             }
+        } else if (strncmp(p, "format", 6) == 0 && isspace((unsigned char)p[6])) {
+            fprintf(stderr, "%s:%d: use target sc55|sc88|sc8850|yamaha instead of format\n", project_file, line_no);
+            fclose(f); free(cmds); free(pages); free(anims); return 1;
         } else if (strncmp(p, "target", 6) == 0 && isspace((unsigned char)p[6])) {
-            if (strcmp(trim_left(p + 6), "sc8850")) {
-                fprintf(stderr, "%s:%d: supported explicit target is sc8850\n", project_file, line_no);
+            const char *value = trim_left(p + 6);
+            if (target_seen++ || (strcmp(value, "sc55") && strcmp(value, "sc88") &&
+                                 strcmp(value, "sc8850") && strcmp(value, "yamaha"))) {
+                fprintf(stderr, "%s:%d: specify one target: sc55, sc88, sc8850 or yamaha\n", project_file, line_no);
                 fclose(f); free(cmds); free(pages); free(anims); return 1;
             }
-            target8850 = 1;
+            target8850 = !strcmp(value, "sc8850");
+            target88 = !strcmp(value, "sc88");
+            yamaha = !strcmp(value, "yamaha");
         } else if (strncmp(p, "device", 6) == 0 && isspace((unsigned char)p[6])) {
             char tail;
             if (sscanf(p + 6, "%d %c", &device_id, &tail) != 1 || device_id < 1 || device_id > 32) {
                 fprintf(stderr, "%s:%d: device must be 1..32\n", project_file, line_no);
                 fclose(f); free(cmds); free(pages); free(anims); return 1;
             }
-            device_id--;
+            device_id--; device_explicit = 1;
         } else if (strncmp(p, "fps", 3) == 0 && isspace((unsigned char)p[3])) {
             fps = atoi(trim_left(p + 3));
             if (fps <= 0) {
@@ -795,19 +803,22 @@ int build_command(int argc, char **argv) {
         return 1;
     }
 
-    if (target8850) {
-        if (!delta_explicit) delta_mode = 1;
-        int invalid = page_count != 0;
-        for (size_t i = 0; i < cmd_count; i++)
-            if (strcmp(cmds[i].command, "image") && strcmp(cmds[i].command, "animate_images")) invalid = 1;
-        if (invalid) {
-            fprintf(stderr, "SC-8850 full-screen projects support image/animate images/play image animations; legacy text/page/time commands cannot be mixed in\n");
-            free(cmds); free(pages); free(anims); return 1;
-        }
-    } else if (device_id != 16) {
-        fprintf(stderr, "device setting requires target sc8850\n");
+    if (yamaha && !device_explicit) device_id = 0;
+    if (yamaha && device_id > 15) {
+        fprintf(stderr, "Yamaha device must be 1..16\n");
         free(cmds); free(pages); free(anims); return 1;
     }
+    int needs_pages = page_count != 0;
+    for (size_t i = 0; i < anim_count; i++)
+        if (!strcmp(anims[i].type, "pages")) needs_pages = 1;
+    for (size_t i = 0; i < cmd_count; i++)
+        if (!strcmp(cmds[i].command, "page") || !strcmp(cmds[i].command, "time") ||
+            !strcmp(cmds[i].command, "animate_pages")) needs_pages = 1;
+    if ((!target88 && needs_pages) || (delta_mode && !target88 && !target8850)) {
+        fprintf(stderr, "Pages, page animations and time require target sc88; legacy delta writes also require sc88\n");
+        free(cmds); free(pages); free(anims); return 1;
+    }
+    if (target8850 && !delta_explicit) delta_mode = 1;
 
     EventList events;
     memset(&events, 0, sizeof(events));
@@ -848,6 +859,7 @@ int build_command(int argc, char **argv) {
         }
     }
 
+    for (size_t i = 0; i < events.count; i++) events.events[i].order = (uint32_t)i;
     uint32_t order = 2000000000u;
     uint8_t prev_fb[64];
     memset(prev_fb, 0, 64);
@@ -1060,7 +1072,8 @@ int build_command(int argc, char **argv) {
                         project_file, c->tick, len);
                 len = 32;
             }
-            ev = make_dt1_event_data_addr(0x10, 0x00, 0x00,
+            ev = yamaha ? make_yamaha_text_event(c->arg, device_id, &evlen) :
+                 make_dt1_event_data_addr(0x10, 0x00, 0x00,
                                           (const uint8_t *)c->arg,
                                           (uint32_t)len,
                                           &evlen);
@@ -1209,7 +1222,7 @@ int build_command(int argc, char **argv) {
                     c->times = 1;
             }
 
-            if (target8850 && c->loop) c->times = INT_MAX;
+            if ((target8850 || yamaha) && c->loop) c->times = INT_MAX;
 
             for (int rep = 0; rep < c->times; rep++) {
                 for (size_t idx = 0; idx < matches.gl_pathc; idx++) {
@@ -1217,6 +1230,14 @@ int build_command(int argc, char **argv) {
                     uint32_t tick = c->tick +
                         (uint32_t)((rep * matches.gl_pathc) + idx) * ticks_per_anim_frame;
 
+                    if (yamaha) {
+                        if (!sc8850_animation_tick(&events, division, c->tick,
+                                (uint64_t)rep * matches.gl_pathc + idx, c->anim_fps, &tick)) {
+                            globfree(&matches); free_build_events(&events, &frames8850);
+                            free(cmds); free(pages); free(anims); return 1;
+                        }
+                        if (c->loop && tick >= song_length) goto animation_images_done;
+                    }
                     if (target8850) {
                         if (!sc8850_animation_tick(&events, division, c->tick,
                                                   (uint64_t)rep * matches.gl_pathc + idx,
@@ -1249,7 +1270,7 @@ int build_command(int argc, char **argv) {
                     }
 
                     if (!delta_mode || !have_prev) {
-                        ev = make_sc55_event_data(fb, &evlen);
+                        ev = yamaha ? make_yamaha_event(pixels, device_id, &evlen) : make_sc55_event_data(fb, &evlen);
 
                         if (!ev || !eventlist_add_take(&events, tick, ev, evlen, order++)) {
                             free(ev);
@@ -1307,7 +1328,7 @@ animation_images_done:
             }
 
             if (!delta_mode || !have_prev) {
-                ev = make_sc55_event_data(fb, &evlen);
+                ev = yamaha ? make_yamaha_event(pixels, device_id, &evlen) : make_sc55_event_data(fb, &evlen);
                 if (!ev || !eventlist_add_take(&events, c->tick, ev, evlen, order++)) {
                     free(ev);
                     free_build_events(&events, &frames8850);
@@ -1339,7 +1360,30 @@ animation_images_done:
         if (cmds[i].tick > hold_end) hold_end = cmds[i].tick;
     for (size_t i = 0; i < frames8850.count; i++)
         if (frames8850.items[i].tick > hold_end) hold_end = frames8850.items[i].tick;
+    if (!yamaha) {
+        /* Roland legacy constructors use default device 17. Apply the selected
+         * device only to our generated messages, never to source music. */
+        for (size_t i = 0; i < events.count; i++) {
+            MidiEvent *e = &events.events[i];
+            if (e->order >= 2000000000u && e->len > 4 && e->data[0] == 0xf0)
+                e->data[3] = (uint8_t)device_id;
+        }
+    }
     if (target8850) {
+        size_t keep = 0;
+        for (size_t i = 0; i < events.count; i++) {
+            MidiEvent e = events.events[i];
+            if (e.order >= 2000000000u && e.len && e.data[0] == 0xf0) {
+                if (!sc8850_queue_event(&frames8850, &e)) {
+                    /* Earlier extracted slots have already been freed. */
+                    for (size_t j = i; j < events.count; j++) free(events.events[j].data);
+                    events.count = keep;
+                    free_build_events(&events, &frames8850); free(cmds); free(pages); free(anims); return 1;
+                }
+                free(e.data);
+            } else events.events[keep++] = e;
+        }
+        events.count = keep;
         int scheduled = sc8850_schedule(&frames8850, &events, division, device_id, !delta_mode);
         free(frames8850.items); frames8850.items = NULL;
         if (!scheduled) { free_build_events(&events, &frames8850); free(cmds); free(pages); free(anims); return 1; }

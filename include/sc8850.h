@@ -10,6 +10,7 @@
 
 typedef struct {
     uint32_t tick, order;
+    uint32_t event_len; /* 0: full-screen image; otherwise legacy SMF event in fb. */
     uint8_t fb[SC8850_FRAME_BYTES];
 } Sc8850Frame;
 
@@ -20,6 +21,7 @@ typedef struct {
 
 int sc8850_queue_image(Sc8850Frames *frames, const char *path,
                       uint32_t tick, uint32_t order);
+int sc8850_queue_event(Sc8850Frames *frames, const MidiEvent *event);
 int sc8850_schedule(Sc8850Frames *frames, EventList *events,
                    uint16_t division, int device_id, int full);
 int sc8850_animation_tick(EventList *events, uint16_t division, uint32_t start,

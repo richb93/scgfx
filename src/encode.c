@@ -97,18 +97,7 @@ int write_interleaved_format0(FILE *out, const uint8_t *midi_data, size_t midi_s
     return 1;
 }
 
-int encode_command(int argc, char **argv) {
-    /* Select the new encoder before opening/truncating the output file. */
-    for (int i = 2; i < argc && argv[i][0] == '-'; i++) {
-        if (!strcmp(argv[i], "-target")) {
-            if (i + 1 >= argc) { fprintf(stderr, "Missing -target value\n"); return 1; }
-            if (!strcmp(argv[i + 1], "sc8850")) return sc8850_encode(argc, argv);
-            fprintf(stderr, "Unknown target: %s (use sc8850, or omit -target for legacy 16x16)\n", argv[i + 1]);
-            return 1;
-        }
-        if (!strcmp(argv[i], "-fps") || !strcmp(argv[i], "-m") || !strcmp(argv[i], "-o") ||
-            !strcmp(argv[i], "-device")) i++;
-    }
+static int legacy_encode(int argc, char **argv) {
     int fps = DEFAULT_FPS, interleave = 0, delta_mode = 0, verbose = 0;
     const char *input_mid = NULL, *output_mid = NULL;
     int arg = 2;
@@ -236,3 +225,44 @@ int encode_command(int argc, char **argv) {
     return 0;
 }
 
+
+int encode_command(int argc, char **argv) {
+    const char *target = "sc55";
+    int selected = 0, delta = 0;
+    char **args = malloc((argc + 1) * sizeof(*args));
+    if (!args) return 1;
+    int n = 0, i = 0, result = 1;
+    for (; i < argc && i < 2; i++) args[n++] = argv[i];
+    while (i < argc && argv[i][0] == '-') {
+        const char *opt = argv[i++];
+        if (!strcmp(opt, "-target") || !strcmp(opt, "-yamaha")) {
+            const char *value = "yamaha";
+            if (!strcmp(opt, "-target")) {
+                if (i == argc) { fprintf(stderr, "Missing -target value\n"); goto done; }
+                value = argv[i++];
+            }
+            if (selected++ || (strcmp(value, "sc55") && strcmp(value, "sc88") &&
+                               strcmp(value, "sc8850") && strcmp(value, "yamaha"))) {
+                fprintf(stderr, "Specify one target: sc55, sc88, sc8850 or yamaha\n"); goto done;
+            }
+            target = value;
+            continue;
+        }
+        if (!strcmp(opt, "-delta")) delta = 1;
+        args[n++] = (char *)opt;
+        if (!strcmp(opt, "-fps") || !strcmp(opt, "-m") || !strcmp(opt, "-o") || !strcmp(opt, "-device")) {
+            if (i == argc) { fprintf(stderr, "Missing value after %s\n", opt); goto done; }
+            args[n++] = argv[i++];
+        }
+    }
+    while (i < argc) args[n++] = argv[i++];
+    args[n] = NULL;
+    if (!strcmp(target, "sc8850")) result = sc8850_encode(n, args);
+    else if (!strcmp(target, "yamaha")) result = yamaha_encode(n, args);
+    else if (delta && !strcmp(target, "sc55"))
+        fprintf(stderr, "-delta requires -target sc88 (or sc8850 for full-screen bands)\n");
+    else result = legacy_encode(n, args);
+done:
+    free(args);
+    return result;
+}

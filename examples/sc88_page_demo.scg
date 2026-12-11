@@ -1,3 +1,4 @@
+target sc88
 output "sc88_page_demo.mid"
 fps 1
 

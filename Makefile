@@ -11,6 +11,8 @@ $(SCGFX_OBJ): include/scgfx_internal.h include/sc8850.h
 
 test: scgfx
 	python3 tests/test_sc8850.py
+	python3 tests/test_yamaha.py
+	python3 tests/test_targets.py
 
 scgfx: $(SCGFX_OBJ)
 	$(CC) $(CFLAGS) $(SCGFX_OBJ) -o $@

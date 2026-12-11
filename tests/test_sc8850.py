@@ -224,7 +224,7 @@ class DisplayTests(unittest.TestCase):
 
     def test_invalid_images_and_parameters_do_not_truncate_output(self):
         out=self.dir/'out.mid';out.write_bytes(b'keep me')
-        bad=self.dir/'bad.pbm';bad.write_bytes(b'P4\n16 16\n'+bytes(32))
+        bad=self.dir/'bad.pbm';bad.write_bytes(b'P4\n17 16\n'+bytes(48))
         for args in [[], ['-fps','0'], ['-device','33']]:
             self.runsc('encode','-target','sc8850',*args,'-o',out,bad,ok=False)
             self.assertEqual(out.read_bytes(),b'keep me')
@@ -314,7 +314,7 @@ class DisplayTests(unittest.TestCase):
     def test_legacy_mode_still_round_trips(self):
         frame=self.dir/'legacy.pbm'
         frame.write_text('P1\n16 16\n'+' '.join(str(int(i%17==0)) for i in range(256)))
-        self.runsc('encode','-delta','-o','legacy.mid',frame,frame)
+        self.runsc('encode','-target','sc88','-delta','-o','legacy.mid',frame,frame)
         self.runsc('decode','legacy.mid')
         files=sorted((self.dir/'legacy').glob('*.pbm'))
         self.assertEqual(len(files),2)
@@ -369,15 +369,20 @@ class HoldTests(unittest.TestCase):
         self.assertTrue(all(e==syx[0][1] for _,e in syx))
         self.assertEqual(syx[1][0],288)
         _,events=self.compile_project(target=False,timeline='at 0 image "frame.pbm"\nat 600 text "DONE"\n')
-        self.assertFalse(any(t>600 and e[0]==240 for t,e in events))
+        graphics=[(t,e) for t,e in events if e[:1]==b'\xf0' and e[5:8]==b'\x10\x01\x00']
+        self.assertEqual([t for t,e in graphics],list(range(0,3840,288)))
+        self.assertTrue(all(e==graphics[0][1] for t,e in graphics))
+        text=[(t,e) for t,e in events if e[:1]==b'\xf0' and e[5:8]==b'\x10\x00\x00']
+        self.assertEqual(len(text),1)
+        self.assertEqual(text[0][0],600)
 
     def test_delta_refresh_and_page_stop(self):
-        div,events=self.compile_project('delta on',target=False,
+        div,events=self.compile_project('target sc88\ndelta on',target=False,
             timeline='at 0 image "frame.pbm"\nat 96 image "frame.pbm"\n')
         syx=[(t,e) for t,e in events if e[0]==240]
         self.assertTrue(all(len(e)==74 for _,e in syx))
         self.assertEqual(syx[1][0],288) # omitted identical frame must not reset timer
-        _,events=self.compile_project(target=False,
+        _,events=self.compile_project('target sc88',target=False,
             timeline='at 0 page 1\nat 600 page 0\n')
         syx=[(t,e) for t,e in events if e[0]==240]
         self.assertEqual([t for t,e in syx],[0,288,576,600])

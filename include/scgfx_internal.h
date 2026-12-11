@@ -227,4 +227,8 @@ int scgfx_main(int argc, char **argv);
 
 #include "sc8850.h"
 
+uint8_t *make_yamaha_event(uint8_t pixels[16][16], int device, uint32_t *len);
+int yamaha_encode(int argc, char **argv);
+uint8_t *make_yamaha_text_event(const char *text, int device, uint32_t *len);
+
 #endif
