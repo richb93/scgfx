@@ -4,7 +4,7 @@
 
 scgfx is a tool for working with Roland Sound Canvas graphics data.
 
-Introduced with the original SC-55 in 1991, Roland defined 'display data' via system exclusive messages (SysEx), that allows for 16x16 images to be displayed on the Sound Canvas display. In addition, text could also be displayed in the instrument name area of the display.
+Introduced with the original SC-55 in 1991, Roland defined display data via system exclusive messages (SysEx), that allows for 16x16 images to be displayed on the Sound Canvas display. In addition, text could also be displayed in the instrument name area of the display.
 
 This was then expanded in 1994 with the SC-88 to allow 10 different images to be stored and recalled at random via the 'display pages' feature.
 
@@ -15,6 +15,7 @@ Whilst creating this tool, I also discovered a hidden image transfer mode on the
 ## Features
 
 * Generates both 16x16 'standard' Sound Canvas graphics data and the later 160x64 'high resolution' graphics data, as used on the SC-8850
+* Also generates Yamaha compatible format messages - though most Yamaha devices support the Roland display data, Yamaha have their own format which works in a similar way.
 * Encoding and decoding of graphics data to/from MIDI/PBM/TXT
 * Ability to generate MIDI files with graphics data only
 * Ability to merge graphics data with existing MIDI file
@@ -28,14 +29,39 @@ Whilst creating this tool, I also discovered a hidden image transfer mode on the
 ## Usage
 Build it. Run it - the instructions are self explanatory. Samples are included.
 
+
+### Selecting a target
+
+Use one `target` directive at the top of an SCG project. Omission defaults to
+`sc55`. The CLI uses the same names with `-target`.
+
+| Target | Images | Text | Additional commands |
+|---|---|---|---|
+| `sc55` | 16×16, complete Roland writes | Roland, up to 32 characters | Basic image animations and holds |
+| `sc88` | 16×16, optional delta writes | Roland, up to 32 characters | Stored pages, page animations, display time |
+| `sc8850` | 16×16 legacy **and** 160×64, selected per image | Roland, up to 32 characters | Changed-band updates for 160×64 |
+| `yamaha` | 16×16, complete Yamaha writes | Yamaha, 32-byte ASCII payload | 250 ms bitmap holds |
+
+For example, both images below retain their native encoding:
+
+```scg
+target sc8850
+output "mixed.mid"
+songlength 3840
+at 0 image "wide-160x64.pbm"
+at 1536 image "small-16x16.pbm"
+at 1920 text "LEGACY IMAGE"
+at 2688 image "wide-160x64.pbm"
+```
+
+Text commands do not stop or restart bitmap holds. Size selection is also
+applied inside `animate images` and named image animations.
+
 ## SC-8850 full-screen graphics
 
-The explicit `-target sc8850` mode encodes **160x64** monochrome images. Omitting
-the target retains the existing 16x16 SC-55/SC-88 behaviour. This is the
-full-screen `20 ss 00` protocol, not the documented 16x16 `10 01 00` format.
-It was derived from the JavaScript midi-movie-player implementation and verified
-in 88emu, including partial updates and motion up to 13 fps. Physical hardware
-throughput has not yet been verified.
+`target sc8850` accepts both **160×64** full-screen images and legacy
+**16×16** images. Each file's actual dimensions select its encoding: full-screen
+`20 ss 00` bands or a complete legacy `10 01 00` write. No image is resized.
 
 ```sh
 make
@@ -65,8 +91,8 @@ cd examples
 ../scgfx compile sc8850_demo.scg
 ```
 
-Inputs are PBM P1/P4 at exactly 160x64, or text containing 64 rows of 160
-characters (`#` on, `.` off). PBM `1` means a set display pixel. Images are not
+Inputs are PBM P1/P4 at exactly 160×64 or 16×16, or text images of either
+size (`#` on, `.` off). Mixed-size image animations are supported. PBM `1` means a set display pixel. Images are not
 implicitly scaled or cropped. `genscroll` remains a legacy 16x16 image generator;
 full-screen image preparation is independent of this encoder.
 
@@ -91,69 +117,6 @@ the current bottom-band pixels. A changed bottom band is sent just once.
 Identical frames send no SysEx. `-delta` explicitly selects this default policy;
 `-full` disables it. This is separate from the legacy SC-88 byte-range delta mode.
 
-### Timing and motion
-
-Arbitrary movement is supported by comparing complete images. Old object
-positions are erased through the same band comparison. There is no assumption
-that objects move horizontally or remain in a single band, but all affected
-bands must be transmitted at their full width.
-
-At MIDI DIN speed a packet needs 37.76 ms. The scheduler allows 39 ms between
-packets within a frame and at least 37.76 ms before the next frame begins. This
-supports the emulator-tested 13 fps one-band animation. More changed bands
-reduce the achievable rate; a full frame takes about 0.623 seconds with this
-spacing. FPS is a requested rate, **not a promise to exceed MIDI bandwidth**.
-
-The CLI uploads the initial image before starting the animation FPS timeline.
-If later frames cannot fit, it delays graphics and reports how many frames were
-delayed. Every source frame is retained; this is an offline file encoder, not a
-live frame-dropping player. Unchanged trailing frames retain their requested
-end time through a harmless MIDI marker. The final transfer is allowed to finish
-before end-of-track.
-
-When adding music, scheduling follows its tempo map and places whole graphics
-packets in free wire-time intervals. Existing music event ticks are unchanged;
-normal merge copies the original tracks intact. Busy music can delay graphics
-substantially. Existing Roland display SysEx in the music is rejected to avoid
-conflicting display state. SMPTE timing and Format 2 are not supported here.
-
-### Projects and decoding
-
-The existing image and named-image-animation project commands also support the
-new target:
-
-```text
-target sc8850
-device 17
-output "full_screen.mid"
-fps 13
-animation motion "frames/frame*.pbm"
-
-at 0 image "logo.pbm"
-at 192 play motion repeat 2
-```
-
-For projects without music, timeline ticks retain their existing 96-PPQN meaning
-(192 ticks per second at 120 BPM); the output uses 24,000 PPQN for finer packet
-timing. With input music, its division and tempo map are used. An `at` time
-requests the start of transfer, not an instantaneous full-screen refresh.
-Overlapping image commands are processed in timestamp order. `delta on` is the
-SC-8850 default; `delta off` forces all bands. Legacy page, text and display-time
-commands are rejected in a full-screen project because their interaction with
-the full-screen framebuffer has not been tested.
-
-Decode auto-detects `20 ss 00` and outputs one image per valid 0F commit, preserving
-the pending buffer between commits. Incomplete trailing transfers are not shown.
-With `-grid N`, it samples the **visible** image starting at the first commit,
-holding that image until the next commit. Unchanged source frames and exact
-original animation timing cannot be recovered from commit-only output; unlike
-the legacy encoder, the new encoder does not claim a fixed frame grid in metadata.
-In a mixed legacy/full-screen file, decoding selects full-screen writes. Split
-files containing multiple SC-8850 device IDs before decoding.
-
-Tests exercise pixel orientation and edges, zero padding, checksums, buffered
-refreshes, duplicate frames, dirty bands, device selection, 13 fps timing,
-bandwidth throttling, tempo changes, music preservation and project compilation.
 
 ## The big dirty secret
 
@@ -199,8 +162,8 @@ This functionality is not documented by Roland anywhere and was discovered durin
 SCG projects default to `hold on`. During a static hold the compiler refreshes
 SC-8850 160×64 graphics every 4 seconds (bottom band only), and legacy 16×16
 graphics every 1.5 seconds (complete image, or the current stored-page selection).
-Ordinary graphics updates restart the refresh countdown. Text and `page 0`
-stop the preceding graphic's hold. Text is not automatically repeated.
+Ordinary graphics updates restart the refresh countdown. `page 0` stops the preceding graphic's hold. Text commands leave bitmap
+refreshes and their countdown untouched; text is not automatically repeated.
 
 Use `hold off` at the top of a project to allow the device's normal timeout.
 This suppresses keepalives; it does not clear the screen. Existing `time`
@@ -226,3 +189,37 @@ and the display times out naturally after refreshes stop.
 Keepalives use available MIDI wire-time gaps and never commit a partially
 uploaded SC-8850 frame. A saturated MIDI stream can delay a refresh; reserve
 some bandwidth if uninterrupted visibility is essential.
+
+### Yamaha XG / MU-series bitmaps and text
+
+Select Yamaha encoding with `-target yamaha` (`-yamaha` remains a CLI alias):
+
+```sh
+./scgfx encode -target yamaha -fps 10 -o yamaha.mid frames/*.pbm
+./scgfx encode -target yamaha -m song.mid -o yamaha-song.mid frames/*.pbm
+```
+
+PBM P1/P4 and the existing 16×16 `#`/`.` text images are supported. Normal
+merge preserves the source Format 0/1 tracks and adds a graphics track;
+`-interleave` supports Format 0. Yamaha animation timing follows the source
+tempo map. `-device 1..16` selects the device
+(default 1, encoded as Yamaha device number 0).
+
+For SCG projects use `target yamaha`:
+
+```scg
+target yamaha
+output "yamaha.mid"
+songlength 1920
+at 0 image "picture.pbm"
+at 96 text "HELLO YAMAHA"
+```
+
+This holds the image for ten seconds with standalone project's 96 PPQN timing.
+Named image animations, `animate images`, `repeat` and `loop` also work.
+`hold on` is the default: resend the complete current image every 250 ms when
+ordinary frames are not already refreshing it. `hold off` disables those extra
+messages in a project. As with Roland, use `songlength` or an input song's end
+to define a final hold; no refreshes continue beyond the generated timeline.
+CLI encoding holds the final frame for one frame period, or until the input
+song ends, whichever is later.
